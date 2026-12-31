@@ -1,9 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
 
+import { isDemoMode } from '../apiConfig';
+
 import type { Session } from './types';
 
 /** The tokens are encrypted by the phone (Keychain or Keystore). The password is never saved. */
-const KEY = 'worker-session';
+const KEY = isDemoMode() ? 'worker-demo-session' : 'worker-session';
 
 export async function readSession(): Promise<Session | null> {
   try {

@@ -1,5 +1,6 @@
 import { getApiBaseUrl } from './apiConfig';
 import { readSession } from './auth/sessionStore';
+import { isDemoMode } from './demoMode';
 
 export type ServerEvent = {
   type: string;
@@ -29,6 +30,7 @@ export async function currentCustomerId(): Promise<string | null> {
  * customer caused carry `actor: 'customer'`.
  */
 export function connectLiveEvents(onEvent: (event: ServerEvent) => void): () => void {
+  if (isDemoMode()) return () => {};
   let stopped = false;
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;

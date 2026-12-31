@@ -1,10 +1,11 @@
 import { fetchWithTimeout, getApiBaseUrl } from './apiConfig';
 import { readSession } from './auth/sessionStore';
+import { isDemoMode } from './demoMode';
 
 async function authHeaders(): Promise<Record<string, string>> {
   const session = await readSession();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (session?.accessToken) {
+  if (!isDemoMode() && session?.accessToken && !session.accessToken.startsWith('mock-')) {
     headers.Authorization = `Bearer ${session.accessToken}`;
   }
   return headers;
@@ -61,6 +62,7 @@ export const mapsApi = {
 
 export const profileApi = {
   async load(): Promise<{ id?: string; full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string } | null> {
+    if (isDemoMode()) return null;
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       headers: await authHeaders(),
     });
@@ -69,6 +71,7 @@ export const profileApi = {
   },
 
   async save(fullName: string, address: string) {
+    if (isDemoMode()) return null;
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       method: 'PATCH',
       headers: await authHeaders(),
