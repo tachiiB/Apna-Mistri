@@ -452,9 +452,16 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
       return;
     }
     const id = `WSUP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+    const ts = new Date().toISOString();
     db.prepare(
-      'INSERT INTO worker_support_queries (id, worker_id, category, details, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(id, req.workerId!, category.trim(), details?.trim() || '', 'pending', new Date().toISOString());
+      `INSERT INTO worker_support_queries (id, worker_id, category, details, status, workflow_status, booking_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'pending', 'open', ?, ?, ?)`,
+    ).run(id, req.workerId!, category.trim(), details?.trim() || '',
+      typeof req.body?.bookingId === 'string' ? req.body.bookingId : null, ts, ts);
+    if (details?.trim()) {
+      db.prepare('INSERT INTO worker_support_messages (query_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, 'worker', details.trim(), '', ts);
+    }
     res.status(201).json(db.prepare('SELECT * FROM worker_support_queries WHERE id = ?').get(id));
   });
 
@@ -478,10 +485,14 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
       return;
     }
     const q = db
-      .prepare('SELECT status FROM worker_support_queries WHERE id = ? AND worker_id = ?')
-      .get(String(req.params.id), req.workerId!) as { status: string } | undefined;
+      .prepare('SELECT status, workflow_status FROM worker_support_queries WHERE id = ? AND worker_id = ?')
+      .get(String(req.params.id), req.workerId!) as { status: string; workflow_status: string } | undefined;
     if (!q) {
       res.status(404).json({ error: 'Support query not found' });
+      return;
+    }
+    if (q.workflow_status === 'resolved' || q.workflow_status === 'closed') {
+      res.status(409).json({ error: 'This support conversation is resolved/closed and read-only.' });
       return;
     }
     if (q.status !== 'accepted') {
@@ -495,6 +506,8 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
     const cur = db
       .prepare('INSERT INTO worker_support_messages (query_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(String(req.params.id), 'worker', text?.trim() || '', photoUrl || '', new Date().toISOString());
+    db.prepare("UPDATE worker_support_queries SET workflow_status='open', updated_at=? WHERE id=?")
+      .run(new Date().toISOString(), String(req.params.id));
     const msg = db.prepare('SELECT * FROM worker_support_messages WHERE id = ?').get(cur.lastInsertRowid);
     hub.pushToWorker(req.workerId!, { type: 'support:message', payload: msg, actor: 'worker' });
     res.status(201).json(msg);

@@ -300,3 +300,30 @@ Secret scan before every push: clean (only labelled demo logins).
   picker not saved with profile/booking.
 - Phone-only verification: Expo Go on Zain's phone (same Wi-Fi,
   backend + both apps) — cannot be tested from here.
+
+## Phase 3 — Admin integration (2026-12-31)
+Admin dashboard UI imported to `admin-dashboard/`, served by the unified
+backend at `/admin`; admin API in `backend/src/routes/admin.ts` on the same
+DB (no second service/SQLite file, no seeded fictional records in live mode).
+ChatGPT 14-part plan followed, grouped into pushed commits where files were
+shared: UI import; db schema (admin_users/admin_sessions/admin_audit_logs,
+workers verification_status+account_status separate with status/verified/
+available compatibility, support workflow_status separate from pending|accepted);
+session auth (dedicated ADMIN_JWT_SECRET, HttpOnly cookie, CSRF double-submit,
+login rate limit, origin restriction, roles admin/manager/support-read-only);
+audit log in same transaction; real customers/workers/bookings/services/
+payments(completed=cash value)/reviews/notifications/complaints; metrics
+labelled Gross Service Value (completed agreed value, Asia/Karachi);
+worker verification (identity+trade checks, rejection reason) and
+suspension/restoration (refresh tokens revoked, sockets disconnected,
+login/discovery/urgent blocked, history preserved); support inbox
+audience-isolated (audience+ticket id, pushToCustomer/pushToWorker only),
+accept/reply live via WS, semantics create pending/open locked ->
+accept accepted/open -> admin reply waiting -> participant reply open ->
+resolved/closed read-only (admin reopen). Demo seed now opt-in:
+NODE_ENV!=production AND SEED_DEMO=1 (tests set it; demo admin
+admin@demo.test only then; real admin via ADMIN_EMAIL/ADMIN_PASSWORD env).
+Unique support category rule kept as-is (one per participant+category,
+documented choice; no partial-index migration). CNIC upload out of scope.
+Tests: backend suite (6 suites incl. test_admin three-role E2E) pass;
+customer+worker tsc pass. Binary assets still snapshot-push limited.

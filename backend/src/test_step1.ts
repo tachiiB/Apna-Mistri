@@ -1,3 +1,4 @@
+process.env.SEED_DEMO = '1'; // tests use seeded demo accounts
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';

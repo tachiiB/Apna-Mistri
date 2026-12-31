@@ -48,6 +48,13 @@ export class WsHub {
     }
   }
 
+  /** Force-disconnect a participant (e.g. worker suspended by admin). */
+  disconnect(role: Role, id: string) {
+    const sockets = this.clients.get(this.key(role, id));
+    if (sockets) for (const sock of sockets) { try { sock.close(4403, 'Account suspended'); } catch { /* ignore */ } }
+    this.clients.delete(this.key(role, id));
+  }
+
   pushToCustomer(customerId: string, event: WsEvent) {
     if (customerId) this.push(this.key('customer', customerId), event);
   }
