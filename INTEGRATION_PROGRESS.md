@@ -327,3 +327,28 @@ Unique support category rule kept as-is (one per participant+category,
 documented choice; no partial-index migration). CNIC upload out of scope.
 Tests: backend suite (6 suites incl. test_admin three-role E2E) pass;
 customer+worker tsc pass. Binary assets still snapshot-push limited.
+
+## Remaining-work small fixes (2027-01-01, GPT order)
+- `230b270` fix(inbox): persistent account notifications both apps —
+  expo-sqlite kv-store, keys notifications:v1:customer|worker:<profile-id>,
+  hydration guard (no empty overwrite), dedupe by stable fingerprint,
+  max 100, read state persisted, no banner replay on hydration.
+- `5c2c65b` fix(worker-gps): continuous foreground location while departed —
+  expo-location watchPositionAsync Balanced/20m, sends throttled 10s,
+  one subscription per job, removed on arrive/unmount/logout (provider
+  unmount), denied permission = no send, profile coords never sent live,
+  location sends do not trigger full dashboard refresh.
+- `1f8b0d2` fix(job-map): real OpenStreetMap tiles with drawn fallback —
+  Leaflet/OSM in JobMapCard (attribution in-map), worker+customer markers
+  follow coordinates, no fake route line, drawn SVG map remains offline/
+  no-coords/demo fallback.
+- `dad76ea` fix(offline-demo): standalone demo login both apps — customer
+  authApi selects mock only in EXPO_PUBLIC_DEMO_MODE=1 (worker already did),
+  separate demo session keys both apps, demo token never sent to real API/WS,
+  no auto-demo when backend is down.
+Tests each part: customer+worker tsc, eslint changed files, backend
+typecheck + 6 suites pass. Secret scan clean each push.
+Still external/Zain: binary assets push from PC, Expo Go physical check,
+push notifications (EAS dev build), in-app VoIP (WebRTC), CNIC (deferred).
+Note: expo-sqlite/expo-location dependency versions added to package.json;
+lockfiles need `npm install` on a networked machine to refresh.
