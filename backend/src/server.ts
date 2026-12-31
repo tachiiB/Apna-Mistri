@@ -53,6 +53,11 @@ export function buildServer(dbPath?: string) {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
 
+  // Admin dashboard UI (static, same origin so its session cookie works).
+  const adminDir = [path.resolve(process.cwd(), 'admin-dashboard'), path.resolve(process.cwd(), '../admin-dashboard')]
+    .find((d) => fs.existsSync(path.join(d, 'index.html')));
+  if (adminDir) app.use('/admin', express.static(adminDir));
+
   app.get('/health', (_req, res) => {
     res.json({ ok: true, service: 'apna-mistri-backend' });
   });
