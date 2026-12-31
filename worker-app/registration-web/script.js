@@ -6,12 +6,38 @@ const summary = document.getElementById('summary');
 const field = (id) => document.getElementById(id);
 
 /**
- * BACKEND(registration-portal): send `data` to the server here, which passes it on to the
- * admin dashboard. `data` is a FormData with every field and the three photos. Until then
- * nothing leaves this page.
+ * Sends the registration to the backend worker register endpoint.
+ * CNIC number/photos are NOT sent or stored (admin verification phase);
+ * the account is created pending approval with the fields the backend keeps.
  */
 async function submitRegistration(data) {
-  void data;
+  const get = (k) => String(data.get(k) || '').trim();
+  let profilePhoto = '';
+  const photo = data.get('profilePhoto');
+  if (photo && photo.size && photo.size <= 1500000) {
+    profilePhoto = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(photo);
+    });
+  }
+  const apiBase = location.protocol === 'https:' ? '' : `http://${location.hostname}:3000`;
+  const res = await fetch(`${apiBase}/api/worker/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: get('fullName'), email: get('email'), phone: get('phone'),
+      password: get('password'), category: get('trade'),
+      area: get('serviceArea') || get('city'),
+      yearsExperience: Number(get('experience')) || 0,
+      bio: get('specialty'), profilePhoto,
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Registration failed (${res.status})`);
+  }
 }
 
 /* ---------- typing help ---------- */
@@ -189,7 +215,12 @@ form.addEventListener('submit', async (event) => {
     wrong[0].closest('.field, .photo-row').scrollIntoView({ block: 'center' });
     return;
   }
-  await submitRegistration(new FormData(form));
+  try {
+    await submitRegistration(new FormData(form));
+  } catch (error) {
+    summary.textContent = error.message || 'Registration failed. Please try again.';
+    return;
+  }
   form.hidden = true;
   done.hidden = false;
   window.scrollTo(0, 0);

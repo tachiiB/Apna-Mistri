@@ -88,7 +88,7 @@ export function useSupportFlow(
               });
               onServerChange();
             })
-            .catch(() => patch(id, { status: 'submitted' }));
+            .catch(() => patch(id, { status: 'sending' })); // not submitted: no fake success
         }
         return id;
       },

@@ -205,11 +205,13 @@ export function mapRequestSession(row: Row, request: BookingRequest): RequestSes
   // worker; a slot the worker sent is the proposal awaiting the customer.
   const proposedBy = str(row, 'proposed_by', 'proposedBy');
   const hold =
-    status === 'priceAgreed' && deadline && deadline > Date.now()
-      ? { status: 'waiting' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' }, deadline }
-      : status === 'priceAgreed' && proposed && proposedBy === 'customer'
-        ? { status: 'proposed' as const, refused: request.slot ?? proposed }
-        : null;
+    status === 'priceAgreed' && proposed && proposedBy === 'customer'
+      ? { status: 'proposed' as const, refused: request.slot ?? proposed }
+      : status === 'priceAgreed' && deadline && deadline > Date.now()
+        ? { status: 'waiting' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' }, deadline }
+        : status === 'priceAgreed' && deadline
+          ? { status: 'expired' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' } }
+          : null;
   return {
     status,
     offer,

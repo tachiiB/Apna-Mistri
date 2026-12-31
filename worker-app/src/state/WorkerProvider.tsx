@@ -326,6 +326,7 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
       if (
         event.type === 'booking:update' ||
         event.type === 'booking:created' ||
+        event.type === 'urgent:request' ||
         event.type === 'job:event' ||
         event.type === 'chat:message' ||
         event.type.startsWith('support')

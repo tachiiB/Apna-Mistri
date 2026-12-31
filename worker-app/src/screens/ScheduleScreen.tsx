@@ -85,10 +85,10 @@ export function ScheduleScreen({
             </AppText>
           </View>
 
-          {BOOKING_WEEK.map(({ name, weekday, date }) => {
+          {BOOKING_WEEK.map(({ name, weekday, date, today }) => {
             const { working, from, to } = draft[weekday];
             const blocked = bookings
-              .filter((booking) => booking.date.split(',')[0] === name)
+              .filter((booking) => booking.date === name)
               .sort(bySchedule);
             return (
               <Card key={weekday} style={styles.day}>
@@ -98,7 +98,7 @@ export function ScheduleScreen({
                       {t(weekday)}
                     </AppText>
                     <AppText style={styles.dayDate}>
-                      {withDots(name === 'Today' ? t('Today ▪ {date}', { date }) : date)}
+                      {withDots(today ? t('Today ▪ {date}', { date }) : date)}
                     </AppText>
                   </View>
                   <AppText style={styles.state}>{working ? t('Working') : t('Day off')}</AppText>

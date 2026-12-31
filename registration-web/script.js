@@ -176,7 +176,12 @@ form.addEventListener('submit', async (event) => {
     wrong[0].closest('.field, .photo-row').scrollIntoView({ block: 'center' });
     return;
   }
-  await submitRegistration(new FormData(form));
+  try {
+    await submitRegistration(new FormData(form));
+  } catch (error) {
+    summary.textContent = error.message || 'Registration failed. Please try again.';
+    return;
+  }
   form.hidden = true;
   done.hidden = false;
   window.scrollTo(0, 0);

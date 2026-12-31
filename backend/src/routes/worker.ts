@@ -353,7 +353,7 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
 
   router.get('/bookings', requireWorker, approved, (req: AuthedRequest, res) => {
     const rows = db
-      .prepare(`${BOOKING_SELECT} WHERE b.worker_id = ? ORDER BY b.created_at DESC`)
+      .prepare(`${BOOKING_SELECT} WHERE b.worker_id = ? AND b.status = 'confirmed' ORDER BY b.created_at DESC`)
       .all(req.workerId!);
     res.json(rows);
   });

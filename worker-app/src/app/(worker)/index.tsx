@@ -55,10 +55,9 @@ export default function HomeRoute() {
   useLanguage();
   const focused = useIsFocused();
   const { profile, earnings, requests, requestSessions, newRequestCount, unreadCount, online, setOnline } = useWorker();
-  const { upcoming } = useBookingPeriods();
+  const { upcoming, present } = useBookingPeriods();
   const request = requests.find(({ id }) => requestSessions[id]?.status === 'new');
-  // BACKEND(current-job): a job that has started is no longer in `upcoming`.
-  const booking = upcoming.at(0);
+  const booking = present.at(0) ?? upcoming.at(0);
   const openProfile = () => router.navigate('/edit-profile');
 
   return (
@@ -70,7 +69,8 @@ export default function HomeRoute() {
           ...sampleWorkerHome,
           worker: {
             ...sampleWorkerHome.worker,
-            location: profile.serviceArea || sampleWorkerHome.worker.location,
+            location: profile.serviceArea || '',
+            completionRate: profile.jobCount > 0 ? 100 : 0,
             name: profile.name,
             avatar: profile.avatar,
             verified: profile.verified,

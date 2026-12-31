@@ -44,7 +44,7 @@ export function ProposeTimeSheet({
 }: Props) {
   const insets = useSafeAreaInsets();
   const [choice, setChoice] = useState<TimeSlot>({
-    day: 'Tuesday',
+    day: BOOKING_WEEK[0].name,
     from: '2:00 PM',
     to: '6:00 PM',
   });

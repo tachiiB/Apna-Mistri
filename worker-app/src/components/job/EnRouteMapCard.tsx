@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { G, Path } from 'react-native-svg';
 
 import { t } from '../../i18n';
+import { isDemoMode } from '../../services/apiConfig';
 import { colors, createStyles, radii, scale } from '../../theme';
 import { AppText } from '../AppText';
 import { BusIcon, CloseIcon, ExpandIcon, HomeSolidIcon } from '../workerIcons';
@@ -83,7 +84,7 @@ function useTripProgress(departedAt: number | null) {
     }, DEMO_UPDATE_MS);
     return () => clearInterval(timer);
   }, [departedAt]);
-  if (departedAt === null) return 0;
+  if (departedAt === null || !isDemoMode()) return 0; // live: no fake trip playback
   return Math.min(Math.max(now - departedAt, 0) / DEMO_TRIP_MS, 1) * DEMO_STOP_AT;
 }
 

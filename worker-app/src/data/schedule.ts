@@ -14,25 +14,21 @@ export const WEEKDAYS = [
 ] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 
-/**
- * BACKEND(calendar): the seven days that can be booked. Sample calendar that matches the sample
- * bookings; replace it with one built from the real date.
- */
-export const BOOKING_WEEK: readonly { name: string; weekday: Weekday; date: string }[] = [
-  { name: 'Today', weekday: 'Saturday', date: 'Dec 13' },
-  { name: 'Sunday', weekday: 'Sunday', date: 'Dec 14' },
-  { name: 'Monday', weekday: 'Monday', date: 'Dec 15' },
-  { name: 'Tuesday', weekday: 'Tuesday', date: 'Dec 16' },
-  { name: 'Wednesday', weekday: 'Wednesday', date: 'Dec 17' },
-  { name: 'Thursday', weekday: 'Thursday', date: 'Dec 18' },
-  { name: 'Friday', weekday: 'Friday', date: 'Dec 19' },
-];
+const ALL_WEEKDAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'] as const;
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+/** Today and the next six days, from the real date. `name` matches the
+ *  customer app's slot day format ("Thursday, Jan 1") end to end. */
+export const bookingWeek = (now = new Date()) =>
+  Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+    const weekday = ALL_WEEKDAYS[d.getDay()] as Weekday;
+    const date = `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+    return { name: `${weekday}, ${date}`, weekday, date, today: i === 0 };
+  });
+export const BOOKING_WEEK = bookingWeek();
 
 /** "Today, Dec 13" */
-export const fullDate = (day: string) => {
-  const found = BOOKING_WEEK.find(({ name }) => name === day);
-  return found ? `${day}, ${found.date}` : day;
-};
+export const fullDate = (day: string) => day;
 
 /** Whole hours a working day can start or end at: 6:00 AM to 10:00 PM. */
 export const HOURS = Array.from({ length: 17 }, (_, index) => {
