@@ -25,7 +25,7 @@ import type { SupportQuery } from '../data/support';
 import { isDemoMode } from '../services/apiConfig';
 import { connectLiveEvents, type ServerEvent } from '../services/liveEvents';
 import { workerApi } from '../services/workerApi';
-import { nextId } from './messages';
+import { dedupe, loadNotifications, saveNotifications } from '../services/notificationStore';
 import { useEarnings } from './useEarnings';
 import { DEFAULT_SESSION, useJobFlow } from './useJobFlow';
 import { useRequestFlow, type NewNotification } from './useRequestFlow';
@@ -100,6 +100,8 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     demo ? sampleNotifications : [],
   );
   const [alertId, setAlertId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(demo ? 'demo' : null);
+  const [hydratedFor, setHydratedFor] = useState<string | null>(null);
   const [profile, setProfile] = useState<Omit<WorkerProfile, 'jobCount'> & { jobCount?: number }>(
     sampleProfile,
   );
@@ -117,7 +119,7 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     const request = requestsRef.current.find(({ id }) => id === item.targetId);
     const added: AppNotification = {
       ...item,
-      id: nextId('notification'),
+      id: `n-${item.targetId}|${item.kind}|${item.title}`,
       bookingType: isSupportKind(item.kind)
         ? null
         : bookingTypeOf(request ? request.slot !== null : true),
@@ -125,7 +127,9 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
       time: 'Just now',
       unread: true,
     };
-    setNotifications((items) => [added, ...items]);
+    // Hydration from on-device storage.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNotifications((items) => dedupe([added, ...items]));
     setAlertId(added.id);
   }, []);
   const dismissAlert = useCallback(() => setAlertId(null), []);
@@ -140,6 +144,18 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
   );
 
   const { earnings, recordPayment, setMonthlyGoal, refreshEarnings } = useEarnings();
+
+  useEffect(() => {
+    if (!accountId || hydratedFor === accountId) return;
+    const saved = loadNotifications<AppNotification>('worker', accountId);
+    // Hydration from on-device storage.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNotifications((items) => dedupe([...items.filter((i) => !saved.some((s) => s.id === i.id)), ...saved]));
+    setHydratedFor(accountId);
+  }, [accountId, hydratedFor]);
+  useEffect(() => {
+    if (accountId && hydratedFor === accountId) saveNotifications('worker', accountId, notifications);
+  }, [accountId, hydratedFor, notifications]);
 
   const refreshRef = useRef<() => void>(() => {});
   const scheduleRefresh = useCallback(() => {
@@ -179,6 +195,7 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
 
     if (profileResult.status === 'fulfilled') {
       const data = profileResult.value;
+      if (data.id) setAccountId(data.id);
       if (data.name) setProfile(data);
       if (data.availability) setAvailability(data.availability);
       if (data.online !== undefined) setOnlineState(data.online);

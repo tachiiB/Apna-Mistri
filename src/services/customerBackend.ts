@@ -60,12 +60,12 @@ export const mapsApi = {
 };
 
 export const profileApi = {
-  async load(): Promise<{ full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string } | null> {
+  async load(): Promise<{ id?: string; full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string } | null> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       headers: await authHeaders(),
     });
     if (!res.ok) return null;
-    return (await res.json()) as { full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string };
+    return (await res.json()) as { id?: string; full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string };
   },
 
   async save(fullName: string, address: string) {

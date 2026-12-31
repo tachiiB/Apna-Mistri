@@ -299,6 +299,7 @@ export function mapMessage(row: Row): ChatMessage {
 }
 
 export type WorkerProfileData = Omit<WorkerProfile, 'jobCount'> & {
+  id?: string;
   jobCount?: number;
   phone?: string;
   email?: string;
@@ -333,6 +334,7 @@ export function mapProfile(data: unknown): WorkerProfileData {
   const photo = str(row, 'profile_photo', 'profilePhoto', 'avatar', 'photo');
   const skillsRaw = row.skills;
   return {
+    id: str(row, 'id'),
     name: str(row, 'name', 'full_name', 'fullName') ?? '',
     trade: str(row, 'trade', 'category') ?? 'Plumber',
     avatar: photo ? { uri: photo } : require('../../assets/worker/usman-ahmed.jpg'),

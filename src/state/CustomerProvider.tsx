@@ -9,7 +9,8 @@ import { profileApi, setCustomerCoords } from '../services/customerBackend';
 import { connectLiveEvents } from '../services/liveEvents';
 import { loadCustomerData } from '../services/loadCustomerData';
 import { useRecords } from './hooks';
-import { nextId } from './messages';
+import { dedupe, loadNotifications, saveNotifications } from '../services/notificationStore';
+import { isDemoMode } from '../services/demoMode';
 import { useBookingFlow, type NewNotification, type Notify } from './useBookingFlow';
 import { useJobFlow } from './useJobFlow';
 import { useSupportFlow, type NotifySupport } from './useSupportFlow';
@@ -44,12 +45,15 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [received, setReceived] = useState<AppNotification[]>([]);
   const [profile, setProfile] = useState(sampleProfile);
   const [alertId, setAlertId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(isDemoMode() ? 'demo' : null);
+  const [hydratedFor, setHydratedFor] = useState<string | null>(null);
 
   useEffect(() => {
     profileApi
       .load()
       .then((p) => {
         if (p) {
+          if (p.id) setAccountId(p.id);
           if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
             setCustomerCoords({ latitude: p.latitude, longitude: p.longitude });
           }
@@ -65,6 +69,18 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!accountId || hydratedFor === accountId) return;
+    const saved = loadNotifications<AppNotification>('customer', accountId);
+    // Hydration from on-device storage.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setReceived((items) => dedupe([...items, ...saved]));
+    setHydratedFor(accountId);
+  }, [accountId, hydratedFor]);
+  useEffect(() => {
+    if (accountId && hydratedFor === accountId) saveNotifications('customer', accountId, received);
+  }, [accountId, hydratedFor, received]);
+
   const saveProfile = useCallback((next: CustomerProfile) => {
     setProfile(next);
     profileApi.save(next.name, next.address).catch(() => {});
@@ -72,8 +88,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const add = useCallback(
     (item: NewNotification & Pick<AppNotification, 'targetId' | 'bookingType' | 'about'>) => {
-      const added = { ...item, id: nextId('notification'), sentAt: Date.now(), unread: true };
-      setReceived((items) => [added, ...items]);
+      const fingerprint = `${item.targetId}|${item.title}|${item.text}`;
+      const added = { ...item, id: `n-${fingerprint}`, sentAt: Date.now(), unread: true };
+      setReceived((items) => dedupe([added, ...items]));
       // BACKEND(push-alerts): the banner only works while the app is open.
       setAlertId(added.id);
     },
