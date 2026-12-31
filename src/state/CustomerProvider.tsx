@@ -15,7 +15,7 @@ import { useSupportFlow, type NotifySupport } from './useSupportFlow';
 
 type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' | 'applyWorkerMessage'> &
   Omit<ReturnType<typeof useJobFlow>, 'beginJob' | 'applyJobEvent' | 'applyWorkerLocation'> &
-  ReturnType<typeof useSupportFlow> & {
+  Omit<ReturnType<typeof useSupportFlow>, 'applySupportAccepted' | 'applyAdminMessage'> & {
     profile: CustomerProfile;
     saveProfile: (profile: CustomerProfile) => void;
     /** Newest first. */
@@ -105,7 +105,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const flow = useBookingFlow(store, notify, beginJob);
 
   const supportStore = useRecords<SupportQuery>();
-  const support = useSupportFlow(supportStore, notifySupport);
+  const { applySupportAccepted, applyAdminMessage, ...support } = useSupportFlow(supportStore, notifySupport);
 
   // Real worker/admin events from the server. Our own actions echo back with
   // actor 'customer' and are ignored: the UI already applied them.
@@ -118,8 +118,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
         else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);
         else if (event.type === 'worker:location') applyWorkerLocation(event);
+        else if (event.type === 'support:accepted') applySupportAccepted(event);
+        else if (event.type === 'support:message' && event.actor === 'admin') applyAdminMessage(event);
       }),
-    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation],
+    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation, applySupportAccepted, applyAdminMessage],
   );
 
   const targets = new Set([...store.records, ...supportStore.records].map(({ id }) => id));

@@ -3,15 +3,15 @@ import { useMemo } from 'react';
 import { t } from '../i18n';
 import type { ChatImage } from '../data/job';
 import type { SupportQuery, SupportQueryDraft } from '../data/support';
-import { supportApi } from '../services/customerBackend';
+import { getLocalSupportId, registerSupportReference, supportApi } from '../services/customerBackend';
+import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
 import { createMessage, nextId } from './messages';
 import type { NewNotification } from './useBookingFlow';
 
 /**
- * BACKEND(support, support-accept, support-chat), demo only: the query is "received", accepted and
- * answered by itself after this long. Replace the `later` calls below with the real request and the
- * real events from the Admin dashboard.
+ * Offline demo timings only. When the server accepts the query, Admin's real
+ * accept/message events (WebSocket) drive the chat.
  */
 const DEMO_SEND_MS = 900;
 const DEMO_ACCEPT_MS = 15_000;
@@ -72,8 +72,9 @@ export function useSupportFlow({ read, add, patch }: Records<SupportQuery>, noti
         supportApi
           .submitQuery(category, details.trim())
           .then((res) => {
+            registerSupportReference(id, res.id);
             patch(id, { status: 'submitted', referenceId: res.id });
-            later(() => adminAccepts(id), DEMO_ACCEPT_MS);
+            // No demo auto-accept: Admin accepts for real, or the query stays submitted.
           })
           .catch(() => {
             later(() => {
@@ -87,12 +88,32 @@ export function useSupportFlow({ read, add, patch }: Records<SupportQuery>, noti
         const query = read(id);
         if (query?.status !== 'accepted') return;
         const isFirst = !query.messages.some(({ from }) => from === 'customer');
+        const live = query.referenceId !== null && getLocalSupportId(query.referenceId) === id;
         patch(id, { messages: [...query.messages, createMessage('customer', text, image)] });
         if (query.referenceId) {
           supportApi.sendMessage(query.referenceId, text).catch(() => {});
         }
-        // The demo admin answers once.
-        if (isFirst) later(() => adminAnswers(id), DEMO_ADMIN_REPLY_MS);
+        // Offline demo only: the demo admin answers once. Live replies arrive as events.
+        if (isFirst && !live) later(() => adminAnswers(id), DEMO_ADMIN_REPLY_MS);
+      },
+      /** Admin accepted the query on the server: open its chat with the same greeting. */
+      applySupportAccepted: (serverEvent: ServerEvent) => {
+        const id = getLocalSupportId(String(serverEvent.payload?.id ?? ''));
+        if (id) adminAccepts(id);
+      },
+      /** A real message from Admin Support. */
+      applyAdminMessage: (serverEvent: ServerEvent) => {
+        const row = serverEvent.payload ?? {};
+        const id = getLocalSupportId(String(row.query_id ?? ''));
+        const query = id ? read(id) : undefined;
+        if (!id || !query) return;
+        const reply = createMessage('admin', String(row.text ?? ''));
+        patch(id, { messages: [...query.messages, reply] });
+        notify(query, {
+          icon: 'headset',
+          title: t('New message from Admin Support'),
+          text: reply.text,
+        });
       },
     };
   }, [add, later, notify, patch, read]);

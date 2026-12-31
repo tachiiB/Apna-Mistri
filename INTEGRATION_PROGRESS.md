@@ -46,7 +46,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 2. [x] Backend: complete worker/admin event contract (counter-offer, time proposal/answer, actor-tagged WS events) + tests
 3. [x] Customer: live WebSocket client; booking negotiation driven by real events
 4. [x] Customer: job events + live worker location from real events
-5. [ ] Customer: support accept/chat + booking chat replies from real events
+5. [x] Customer: support accept/chat + booking chat replies from real events
 6. [ ] Customer: urgent negotiation from real events
 7. [ ] Customer: load bookings/support from server on login (persistence)
 8. [ ] Customer: real free slots, real map on Offers, chat photo upload, profile photo
@@ -67,3 +67,5 @@ When the backend accepts the action, only real events drive the UI — no demo t
 - Part 4: job departed/arrived/request-start/completion from real events; worker:location
   moves map marker by haversine distance covered; demo trip playback only offline.
   Tests: tsc + eslint on changed files pass.
+- Part 5: support accept + admin chat from real events; worker chat replies (part 3 routing);
+  demo auto-accept/auto-reply only when server unreachable. Tests: tsc + eslint pass.

@@ -202,6 +202,14 @@ export const bookingsApi = {
   },
 };
 
+const supportLocalIds = new Map<string, string>();
+export function registerSupportReference(localId: string, referenceId: string) {
+  supportLocalIds.set(referenceId, localId);
+}
+export function getLocalSupportId(referenceId: string): string | null {
+  return supportLocalIds.get(referenceId) ?? null;
+}
+
 export const supportApi = {
   async submitQuery(category: string, details: string): Promise<{ id: string; status: string }> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support`, {
