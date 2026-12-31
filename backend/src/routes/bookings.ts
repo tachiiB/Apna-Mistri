@@ -16,7 +16,9 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   router.get('/', (req: AuthedRequest, res) => {
     const rows = db
       .prepare(
-        `SELECT b.*, w.name AS worker_name, w.area AS worker_area, w.rating AS worker_rating, w.phone AS worker_phone
+        `SELECT b.*, w.name AS worker_name, w.area AS worker_area, w.rating AS worker_rating, w.phone AS worker_phone,
+                w.jobs AS worker_jobs, w.years_experience AS worker_years, w.offer_pkr AS worker_base_offer,
+                (SELECT stars FROM ratings r WHERE r.booking_id = b.id) AS rating_stars
          FROM bookings b
          JOIN workers w ON w.id = b.worker_id
          WHERE b.customer_id = ?

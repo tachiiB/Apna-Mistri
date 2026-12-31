@@ -210,6 +210,36 @@ export function getLocalSupportId(referenceId: string): string | null {
   return supportLocalIds.get(referenceId) ?? null;
 }
 
+export type ServerBookingRow = Record<string, unknown> & { id: string };
+export type ServerSupportRow = Record<string, unknown> & { id: string };
+
+export const customerDataApi = {
+  async listBookings(): Promise<ServerBookingRow[]> {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings`, { headers: await authHeaders() });
+    if (!res.ok) throw new Error(`List bookings failed (${res.status})`);
+    return (await res.json()) as ServerBookingRow[];
+  },
+  async listBookingMessages(serverId: string): Promise<Array<Record<string, unknown>>> {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${serverId}/messages`, {
+      headers: await authHeaders(),
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as Array<Record<string, unknown>>;
+  },
+  async listSupport(): Promise<ServerSupportRow[]> {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support`, { headers: await authHeaders() });
+    if (!res.ok) throw new Error(`List support failed (${res.status})`);
+    return (await res.json()) as ServerSupportRow[];
+  },
+  async listSupportMessages(referenceId: string): Promise<Array<Record<string, unknown>>> {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support/${referenceId}/messages`, {
+      headers: await authHeaders(),
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as Array<Record<string, unknown>>;
+  },
+};
+
 export const supportApi = {
   async submitQuery(category: string, details: string): Promise<{ id: string; status: string }> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support`, {

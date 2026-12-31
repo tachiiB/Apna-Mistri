@@ -48,7 +48,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 4. [x] Customer: job events + live worker location from real events
 5. [x] Customer: support accept/chat + booking chat replies from real events
 6. [x] Customer: urgent negotiation from real events
-7. [ ] Customer: load bookings/support from server on login (persistence)
+7. [x] Customer: load bookings/support from server on login (persistence)
 8. [ ] Customer: real free slots, real map on Offers, chat photo upload, profile photo
 9. [ ] Customer: real phone dial for calls; Expo Go check + run instructions
 10. [ ] Blocked/external: push notifications (EAS dev build), in-app VoIP, worker/admin module merge (second ZIP)
@@ -71,3 +71,5 @@ When the backend accepts the action, only real events drive the UI — no demo t
   demo auto-accept/auto-reply only when server unreachable. Tests: tsc + eslint pass.
 - Part 6: urgent counteroffer creates server booking; worker agree/counter via live events;
   confirming reuses that booking (no duplicate); demo accept only offline. Tests: tsc+eslint pass.
+- Part 7: bookings/support/messages load from server on start (restart-safe); IDs re-registered
+  for live events. Tests: tsc+eslint, backend suite pass.

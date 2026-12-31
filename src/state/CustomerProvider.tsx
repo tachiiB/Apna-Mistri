@@ -7,6 +7,7 @@ import { sampleProfile, type CustomerProfile } from '../data/profile';
 import { describeQuery, type SupportQuery } from '../data/support';
 import { profileApi, setCustomerCoords } from '../services/customerBackend';
 import { connectLiveEvents } from '../services/liveEvents';
+import { loadCustomerData } from '../services/loadCustomerData';
 import { useRecords } from './hooks';
 import { nextId } from './messages';
 import { useBookingFlow, type NewNotification, type Notify } from './useBookingFlow';
@@ -36,8 +37,8 @@ type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' 
 const CustomerContext = createContext<CustomerState | null>(null);
 
 /**
- * The customer's profile, bookings, support queries and notifications. BACKEND(storage): they live
- * in memory; load them from the server.
+ * The customer's profile, bookings, support queries and notifications.
+ * Bookings/support load from the server on start, so a restart loses nothing.
  */
 export function CustomerProvider({ children }: { children: ReactNode }) {
   const [received, setReceived] = useState<AppNotification[]>([]);
@@ -106,6 +107,24 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const supportStore = useRecords<SupportQuery>();
   const { applySupportAccepted, applyAdminMessage, ...support } = useSupportFlow(supportStore, notifySupport);
+
+  // Saved bookings/support from the server (newest first from the API).
+  const addBookingRecord = store.add;
+  const addSupportRecord = supportStore.add;
+  const readBookingRecord = store.read;
+  const readSupportRecord = supportStore.read;
+  useEffect(() => {
+    loadCustomerData()
+      .then(({ bookings, supportQueries }) => {
+        [...bookings].reverse().forEach((b) => {
+          if (!readBookingRecord(b.id)) addBookingRecord(b);
+        });
+        [...supportQueries].reverse().forEach((q) => {
+          if (!readSupportRecord(q.id)) addSupportRecord(q);
+        });
+      })
+      .catch(() => {});
+  }, [addBookingRecord, addSupportRecord, readBookingRecord, readSupportRecord]);
 
   // Real worker/admin events from the server. Our own actions echo back with
   // actor 'customer' and are ignored: the UI already applied them.
