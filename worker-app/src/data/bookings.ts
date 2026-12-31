@@ -26,6 +26,9 @@ export type Booking = {
   autoBlocked: boolean;
   /** Urgent booking: it has no time slot. */
   urgent?: boolean;
+  customerPhone?: string;
+  latitude?: number;
+  longitude?: number;
 };
 
 /** BACKEND(sample-data): replace with the API response. */

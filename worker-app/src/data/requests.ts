@@ -28,6 +28,10 @@ export type BookingRequest = {
   customerSince?: number;
   /** The customer's first message in the chat. */
   firstMessage: string;
+  /** Customer phone for a real tel: call, when the server sends it. */
+  customerPhone?: string;
+  latitude?: number;
+  longitude?: number;
 };
 
 export type RequestStatus =
