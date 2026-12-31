@@ -127,8 +127,6 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
       time: 'Just now',
       unread: true,
     };
-    // Hydration from on-device storage.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setNotifications((items) => dedupe([added, ...items]));
     setAlertId(added.id);
   }, []);

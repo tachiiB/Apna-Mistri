@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import * as Location from 'expo-location';
 
 import { t } from '../i18n';
 import type { Booking } from '../data/bookings';
@@ -36,7 +37,7 @@ export function useJobFlow(
   notify: (notification: NewNotification) => void,
   recordPayment: (payment: Payment) => void,
   onServerChange: () => void = () => {},
-  getProfileCoords: () => { latitude: number; longitude: number } | null = () => null,
+  _getProfileCoords: () => { latitude: number; longitude: number } | null = () => null,
 ) {
   const demo = isDemoMode();
   const { records, read, patch, replaceAll } = useRecords<JobSession>(
@@ -48,36 +49,38 @@ export function useJobFlow(
     if (demo) return;
     workerApi.event(id, event, extra).then(onServerChange, onServerChange);
   };
-  /** GPS when the device offers it, otherwise the profile coordinates. */
-  const reportLocation = (id: string) => {
+  // Continuous foreground GPS while departed: one subscription per job,
+  // Balanced accuracy, 20 m movement, sends throttled to every 10 s.
+  // Profile coordinates are never sent as live location.
+  const watches = useRef(new Map<string, { remove: () => void }>());
+  const lastSent = useRef(new Map<string, number>());
+  useEffect(() => {
     if (demo) return;
-    const fallback = getProfileCoords();
-    const send = (coords: { latitude: number; longitude: number } | null) => {
-      if (coords) report(id, 'location', coords);
-    };
-    const geo = (
-      globalThis as {
-        navigator?: {
-          geolocation?: {
-            getCurrentPosition: (
-              ok: (pos: { coords: { latitude: number; longitude: number } }) => void,
-              err?: () => void,
-              opts?: Record<string, unknown>,
-            ) => void;
-          };
-        };
-      }
-    ).navigator?.geolocation;
-    if (geo) {
-      geo.getCurrentPosition(
-        (pos) => send({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
-        () => send(fallback),
-        { timeout: 5000 },
-      );
-    } else {
-      send(fallback);
+    const departed = Object.entries(records).filter(([, j]) => j.stage === 'departed').map(([id]) => id);
+    for (const [id, sub] of watches.current) {
+      if (!departed.includes(id)) { sub.remove(); watches.current.delete(id); }
     }
-  };
+    for (const id of departed) {
+      if (watches.current.has(id)) continue;
+      watches.current.set(id, { remove: () => {} });
+      void (async () => {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') { watches.current.delete(id); return; }
+        const sub = await Location.watchPositionAsync(
+          { accuracy: Location.Accuracy.Balanced, distanceInterval: 20, timeInterval: 10000 },
+          (pos) => {
+            const now = Date.now();
+            if (now - (lastSent.current.get(id) ?? 0) < 10000) return;
+            lastSent.current.set(id, now);
+            workerApi.event(id, 'location', { latitude: pos.coords.latitude, longitude: pos.coords.longitude }).catch(() => {});
+          },
+        );
+        if (watches.current.has(id)) watches.current.set(id, sub); else sub.remove();
+      })();
+    }
+  }, [records, demo]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { for (const sub of watches.current.values()) sub.remove(); watches.current.clear(); }, []);
+  const reportLocation = (_id: string) => {};
 
   const actions = useMemo(() => {
     return {

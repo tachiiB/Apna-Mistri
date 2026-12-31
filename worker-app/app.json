@@ -35,6 +35,12 @@
         {
           "faceIDPermission": false
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Apna Mistri shares your live location with the customer while you travel to a job."
+        }
       ]
     ],
     "platforms": [
