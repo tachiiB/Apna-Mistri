@@ -1,3 +1,4 @@
+import { callSockets } from './callSignaling.js';
 import express from 'express';
 import cors from 'cors';
 import http from 'node:http';
@@ -27,7 +28,7 @@ for (const candidate of [path.resolve(process.cwd(), '.env'), path.resolve(proce
   }
 }
 
-export function buildServer(dbPath?: string) {
+export function buildServer(dbPath?: string, callRingMs?: number) {
   assertJwtConfig(); // production: fail clearly if JWT_SECRET is missing/short
   assertAdminConfig(); // ADMIN_JWT_SECRET likewise
   const db = createDb(dbPath);
@@ -40,11 +41,12 @@ export function buildServer(dbPath?: string) {
   // Authenticated sockets: /ws (customer + worker) and /me/live (worker alias).
   // Identity is the JWT subject + role; unauthenticated handshakes get 401.
   const wss = new WebSocketServer({ noServer: true });
+  const calls = callSockets(db, callRingMs);
   const hub = new WsHub();
   hub.attach(wss);
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
-    if (pathname !== '/ws' && pathname !== '/me/live') {
+    if (pathname !== '/ws' && pathname !== '/me/live' && pathname !== '/ws/calls') {
       socket.destroy();
       return;
     }
@@ -53,7 +55,8 @@ export function buildServer(dbPath?: string) {
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    const channel = pathname === '/ws/calls' ? calls : wss;
+    channel.handleUpgrade(req, socket, head, (ws) => channel.emit('connection', ws, req));
   });
 
   // Admin dashboard UI (static, same origin so its session cookie works).
