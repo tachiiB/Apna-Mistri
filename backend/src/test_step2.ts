@@ -1,0 +1,141 @@
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import WebSocket from 'ws';
+import { buildServer } from './server.js';
+
+async function runStep2Tests() {
+  const tmpDb = path.join(os.tmpdir(), `test-am-step2-${Date.now()}.db`);
+  const { server, db } = buildServer(tmpDb);
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?userId=cust-demo-1`);
+  const wsEvents: Array<{ type: string }> = [];
+  await new Promise<void>((resolve) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { type: string };
+      wsEvents.push(msg);
+      if (msg.type === 'connected') resolve();
+    });
+  });
+
+  try {
+    // 1. Login
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'customer@demo.test', password: 'demo1234' }),
+    });
+    const { session } = (await loginRes.json()) as { session: { accessToken: string } };
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.accessToken}` };
+
+    // 2. Create Scheduled Booking -> waiting
+    const bkRes = await fetch(`${base}/api/bookings`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workerId: 'usman-ahmed',
+        category: 'Plumber',
+        mode: 'scheduled',
+        location: 'Gulberg III, Lahore',
+        slotDay: 'Saturday, Dec 19',
+        slotFrom: '4:00 PM',
+        slotTo: '5:00 PM',
+        description: 'Sink pipe leaking',
+      }),
+    });
+    assert.strictEqual(bkRes.status, 201);
+    const bk = (await bkRes.json()) as { id: string; status: string };
+    assert.strictEqual(bk.status, 'waiting');
+
+    // 3. Negotiation: interested -> counter -> price_agreed -> accept-time -> confirmed
+    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ event: 'interested', pricePkr: 2400 }),
+    });
+    await fetch(`${base}/api/bookings/${bk.id}/counter`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ pricePkr: 2000 }),
+    });
+    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ event: 'price_agreed', pricePkr: 2200 }),
+    });
+    const confRes = await fetch(`${base}/api/bookings/${bk.id}/accept-time`, { method: 'POST', headers });
+    const conf = (await confRes.json()) as { status: string; agreed_price_pkr: number };
+    assert.strictEqual(conf.status, 'confirmed');
+    assert.strictEqual(conf.agreed_price_pkr, 2200);
+
+    // 4. Job Lifecycle -> confirm-start -> confirm-complete -> rate 5 stars
+    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, { method: 'POST', headers, body: JSON.stringify({ event: 'departed' }) });
+    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, { method: 'POST', headers, body: JSON.stringify({ event: 'arrived' }) });
+    await fetch(`${base}/api/bookings/${bk.id}/confirm-start`, { method: 'POST', headers });
+    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, { method: 'POST', headers, body: JSON.stringify({ event: 'request_completion' }) });
+    await fetch(`${base}/api/bookings/${bk.id}/confirm-complete`, { method: 'POST', headers });
+
+    const rateRes = await fetch(`${base}/api/bookings/${bk.id}/rate`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ stars: 5, comment: 'Clean work' }),
+    });
+    assert.strictEqual(rateRes.status, 201);
+
+    // Duplicate rating refused
+    const rateDup = await fetch(`${base}/api/bookings/${bk.id}/rate`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ stars: 4 }),
+    });
+    assert.strictEqual(rateDup.status, 409);
+
+    // 5. Chat message
+    const msgRes = await fetch(`${base}/api/bookings/${bk.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ sender: 'customer', text: 'Bhai gate par aa jayein' }),
+    });
+    assert.strictEqual(msgRes.status, 201);
+
+    // 6. Support query + duplicate category refused + admin accept + chat
+    const sup1 = await fetch(`${base}/api/support`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ category: 'Pricing', details: 'Overcharged' }),
+    });
+    assert.strictEqual(sup1.status, 201);
+    const supData = (await sup1.json()) as { id: string };
+
+    const supDup = await fetch(`${base}/api/support`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ category: 'Pricing', details: 'Second try' }),
+    });
+    assert.strictEqual(supDup.status, 409);
+
+    await fetch(`${base}/api/support/${supData.id}/accept`, { method: 'POST', headers });
+    const supMsg = await fetch(`${base}/api/support/${supData.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ sender: 'customer', text: 'Please check booking' }),
+    });
+    assert.strictEqual(supMsg.status, 201);
+
+    assert.ok(wsEvents.some((e) => e.type === 'booking:update'), 'WebSocket booking:update event missing');
+    assert.ok(wsEvents.some((e) => e.type === 'chat:message'), 'WebSocket chat:message event missing');
+    console.log(`ALL STEP 2 BACKEND TESTS PASSED! (Received ${wsEvents.length} real-time WebSocket events)`);
+  } finally {
+    ws.close();
+    server.close();
+    db.close();
+    if (fs.existsSync(tmpDb)) fs.unlinkSync(tmpDb);
+  }
+}
+
+runStep2Tests();

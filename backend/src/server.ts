@@ -1,0 +1,62 @@
+import express from 'express';
+import cors from 'cors';
+import http from 'node:http';
+import { WebSocketServer } from 'ws';
+import { createDb } from './db.js';
+import { createAuthRouter } from './routes/auth.js';
+import { createWorkersRouter } from './routes/workers.js';
+import { createMapsRouter } from './routes/maps.js';
+import { createBookingsRouter } from './routes/bookings.js';
+import { createSupportRouter } from './routes/support.js';
+import { estimateFairPrice, getModelMeta, trainPriceModel } from './priceModel.js';
+import { WsHub } from './ws.js';
+
+export function buildServer(dbPath?: string) {
+  const db = createDb(dbPath);
+  trainPriceModel(db);
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '3mb' }));
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  const hub = new WsHub();
+  hub.attach(wss);
+
+  app.get('/health', (_req, res) => {
+    res.json({ ok: true, service: 'apna-mistri-backend' });
+  });
+
+  app.get('/api/price/meta', (_req, res) => {
+    res.json(getModelMeta());
+  });
+
+  app.get('/api/price/estimate', (req, res) => {
+    const category = String(req.query.category || 'Plumber');
+    const description = String(req.query.description || '');
+    const distanceKm = Number(req.query.distanceKm || 1.5);
+    const hour = req.query.hour ? Number(req.query.hour) : undefined;
+    res.json(estimateFairPrice({ category, description, distanceKm, hour }));
+  });
+
+  app.post('/api/price/retrain', (_req, res) => {
+    res.json(trainPriceModel(db));
+  });
+
+  app.use('/api/auth', createAuthRouter(db));
+  app.use('/api/workers', createWorkersRouter(db));
+  app.use('/api/maps', createMapsRouter());
+  app.use('/api/bookings', createBookingsRouter(db, hub));
+  app.use('/api/support', createSupportRouter(db, hub));
+
+  return { app, server, wss, db, hub };
+}
+
+const isMain = process.argv[1]?.endsWith('server.ts');
+if (isMain) {
+  const port = Number(process.env.PORT || 3000);
+  const { server } = buildServer();
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Apna Mistri Node.js/TypeScript backend running on http://0.0.0.0:${port}`);
+  });
+}

@@ -1,0 +1,106 @@
+category,area,description,distance_km,hour,rate_pkr
+Plumber,Gulberg,Bathroom tap or mixer replacement,0.5,11,500
+Plumber,Baghbanpura,Kitchen sink pipe leaking repair,1.2,14,600
+Plumber,Model Town,Water motor valve and joint fix,2.5,16,700
+Plumber,Johar Town,Geyser installation and pipe fitting,3.0,10,1200
+Plumber,Raiwind,Overhead water tank cleaning and piping,5.0,12,1500
+Plumber,Cantt,Toilet flush tank repair,1.0,15,600
+Plumber,Gulberg,Emergency pipe burst repair at night,1.5,22,1000
+Plumber,Shadbagh,Drain blockage clearing,2.0,13,650
+Plumber,Iqbal Town,Bathroom mixer and shower install,3.5,17,900
+Plumber,Mughalpura,Water pump suction line fix,1.8,21,950
+Plumber,Gulberg,Kitchen tap replacement,0.8,9,500
+Plumber,Model Town,Washroom drain pipe replacement,2.2,11,800
+Plumber,Johar Town,Geyser thermostat and pipe check,4.0,14,800
+Plumber,Baghbanpura,Main water line leak repair,1.0,23,1100
+Plumber,Cantt,Full bathroom sanitary fitting,3.2,10,1800
+Electrician,Gulberg,Fan capacitor or dimmer replacement,0.6,10,400
+Electrician,Baghbanpura,Switchboard and socket repair,1.4,13,500
+Electrician,Model Town,Short circuit fault tracing,2.0,16,700
+Electrician,Johar Town,UPS inverter wiring setup,3.5,11,1100
+Electrician,Cantt,Main breaker box replacement,2.8,15,1300
+Electrician,Shadbagh,Ceiling fan installation,1.2,12,500
+Electrician,Gulberg,Emergency power trip at night,1.0,22,900
+Electrician,Iqbal Town,LED lights and chandelier fitting,2.5,17,800
+Electrician,Mughalpura,Sub-meter installation,1.5,10,900
+Electrician,Raiwind,Room complete wiring check,4.5,14,1200
+Electrician,Gulberg,Socket and breaker replacement,0.9,21,750
+Electrician,Model Town,Water motor starter switch fix,1.8,11,600
+Electrician,Johar Town,Inverter battery wiring,3.0,16,850
+Electrician,Baghbanpura,DB box earth fault repair,2.2,23,1100
+Electrician,Cantt,Three-phase breaker setup,3.8,12,1600
+Carpenter,Gulberg,Door lock and handle replacement,0.7,11,550
+Carpenter,Model Town,Window hinge and latch alignment,1.5,14,600
+Carpenter,Shadbagh,Cupboard drawer channel repair,2.0,16,750
+Carpenter,Johar Town,Wooden door frame repair,3.2,10,1100
+Carpenter,Cantt,Kitchen cabinet fitting and polish,2.5,12,1700
+Carpenter,Baghbanpura,Bed frame joint reinforcement,1.2,15,800
+Carpenter,Iqbal Town,Wardrobe sliding door repair,3.0,17,1000
+Carpenter,Mughalpura,Main gate wooden panel fix,2.8,21,1200
+Carpenter,Gulberg,Curtain pelmet installation,1.0,13,650
+Carpenter,Raiwind,Custom shelf fitting,4.8,11,1300
+Carpenter,Model Town,Door closer and lock install,1.6,10,700
+Carpenter,Johar Town,Dining chair leg repair,2.4,14,600
+Carpenter,Cantt,Office table drawer lock fix,1.8,16,600
+Carpenter,Shadbagh,Broken door hinge welding and wood,3.5,22,1100
+Carpenter,Gulberg,Kitchen cabinet hinge replacement,0.8,12,550
+Painter,Gulberg,Single wall touch-up and putty,1.0,10,900
+Painter,Model Town,Bathroom ceiling dampness paint,2.0,12,1100
+Painter,Johar Town,One room distemper painting,3.0,11,2200
+Painter,Cantt,Door and window enamel painting,2.5,14,1400
+Painter,Iqbal Town,Full room weather-sheet and finish,3.8,10,2800
+Painter,Baghbanpura,Balcony railing anti-rust paint,1.5,15,1100
+Painter,Shadbagh,Two walls plastic emulsion,2.2,13,1800
+Painter,Mughalpura,Kitchen ceiling repaint,1.8,16,1200
+Painter,Raiwind,Drawing room feature wall paint,5.0,11,2400
+Painter,Gulberg,Gate enamel polish and primer,1.2,14,1300
+Painter,Model Town,Bedroom wall crack filling and paint,2.6,12,1900
+Painter,Johar Town,Exterior boundary wall touch-up,3.4,15,2300
+Painter,Cantt,Cupboard lacquer polish,2.0,11,2000
+Painter,Iqbal Town,Ceiling water stain primer and paint,2.8,17,1500
+Painter,Samanabad,One room acrylic paint,1.6,10,2200
+AC Technician,Gulberg,Split AC general service and wash,0.8,12,1100
+AC Technician,Model Town,AC drain pipe leakage fix,1.5,15,900
+AC Technician,Johar Town,AC gas refill and pressure check,3.0,14,2400
+AC Technician,Cantt,Inverter AC PCB repair,2.2,16,2000
+AC Technician,Iqbal Town,Complete split AC installation,3.5,11,2500
+AC Technician,Baghbanpura,AC master service with jet wash,1.2,13,1200
+AC Technician,Shadbagh,Window AC cooling check,2.0,17,1000
+AC Technician,Gulberg,Emergency AC tripping at night,1.4,22,1500
+AC Technician,Mughalpura,AC copper pipe flare leak fix,2.6,14,1700
+AC Technician,Raiwind,Inverter AC gas top-up,5.0,12,2200
+AC Technician,Model Town,Outdoor unit bracket install,2.0,10,1400
+AC Technician,Johar Town,AC capacitor replacement,3.2,21,1500
+AC Technician,Cantt,Dual split AC seasonal service,1.8,11,2000
+AC Technician,Iqbal Town,AC blower fan motor repair,2.9,15,1700
+AC Technician,Samanabad,AC indoor unit cleaning,1.5,16,1100
+Mason,Gulberg,Bathroom floor tile grouting,1.0,10,1000
+Mason,Model Town,Wall plaster patch repair,1.8,12,1100
+Mason,Johar Town,Broken kitchen marble slab fix,3.2,14,1600
+Mason,Cantt,Driveway brick paving repair,2.4,11,1900
+Mason,Mughalpura,Boundary wall brick masonry,2.0,10,2200
+Mason,Baghbanpura,Roof waterproofing cement coat,1.4,13,1800
+Mason,Shadbagh,Washroom tile replacement,2.2,15,1400
+Mason,Iqbal Town,Door frame concrete jamb repair,2.8,16,1200
+Mason,Raiwind,Courtyard floor leveling cement,4.5,11,2400
+Mason,Gulberg,Damp wall plastering and skim,1.2,14,1300
+Mason,Model Town,Staircase marble step fix,2.5,12,1500
+Mason,Johar Town,Water tank crack cement sealing,3.0,21,1700
+Mason,Cantt,Porch tile laying small area,2.0,10,1900
+Mason,Mughalpura,Ceiling plaster repair,1.6,15,1300
+Mason,Samanabad,Kitchen backsplash tile install,2.1,13,1700
+Repair & Maintenance,Gulberg,Curtain rod and mirror drilling,0.5,11,450
+Repair & Maintenance,Model Town,TV wall mount installation,1.4,14,600
+Repair & Maintenance,Johar Town,Door closer and minor hardware fix,2.8,16,550
+Repair & Maintenance,Cantt,Furniture assembly and leveling,2.0,12,800
+Repair & Maintenance,Baghbanpura,Multiple household minor repairs,1.2,15,900
+Repair & Maintenance,Shadbagh,Kitchen exhaust fan mounting,1.8,13,600
+Repair & Maintenance,Iqbal Town,Wall clock and shelf drilling,2.5,17,500
+Repair & Maintenance,Mughalpura,Mosquito net window frame fix,1.6,10,650
+Repair & Maintenance,Gulberg,Emergency door jam fix at night,1.0,22,850
+Repair & Maintenance,Raiwind,Home gym rack assembly,4.6,11,1100
+Repair & Maintenance,Model Town,Bathroom mirror and towel rod,1.5,14,550
+Repair & Maintenance,Johar Town,Water dispenser tap and cleaning,3.0,15,600
+Repair & Maintenance,Cantt,Blind curtain installation,1.8,12,750
+Repair & Maintenance,Samanabad,Door stopper and latch fitting,1.2,16,500
+Repair & Maintenance,Baghbanpura,Small welding and gate hinge oil,1.5,21,800
