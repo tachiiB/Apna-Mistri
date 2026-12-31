@@ -9,6 +9,7 @@ import { createMapsRouter } from './routes/maps.js';
 import { createBookingsRouter } from './routes/bookings.js';
 import { createSupportRouter } from './routes/support.js';
 import { createWorkerRouter } from './routes/worker.js';
+import { createAdminRouter, createAdminAuthRouter, assertAdminConfig } from './routes/admin.js';
 import { estimateFairPrice, getModelMeta, trainPriceModel } from './priceModel.js';
 import { WsHub, identityFromUpgrade } from './ws.js';
 import { assertJwtConfig, verifyAccessToken } from './authCore.js';
@@ -27,6 +28,7 @@ for (const candidate of [path.resolve(process.cwd(), '.env'), path.resolve(proce
 
 export function buildServer(dbPath?: string) {
   assertJwtConfig(); // production: fail clearly if JWT_SECRET is missing/short
+  assertAdminConfig(); // ADMIN_JWT_SECRET likewise
   const db = createDb(dbPath);
   trainPriceModel(db);
   const app = express();
@@ -89,6 +91,8 @@ export function buildServer(dbPath?: string) {
   app.use('/api/bookings', createBookingsRouter(db, hub));
   app.use('/api/support', createSupportRouter(db, hub));
   app.use('/api/worker', createWorkerRouter(db, hub));
+  app.use('/api/admin-auth', createAdminAuthRouter(db)); // admin login/me/logout (separate from customer /api/auth)
+  app.use('/api/admin', createAdminRouter(db, hub));
 
   return { app, server, wss, db, hub };
 }

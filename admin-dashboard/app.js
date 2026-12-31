@@ -68,6 +68,11 @@ function escapeHtml(value) {
 async function apiRequest(path, options) {
   const requestOptions = Object.assign({ credentials: 'same-origin' }, options || {});
   requestOptions.headers = Object.assign({}, requestOptions.headers || {});
+  const csrf = document.cookie.split(';').map(function (c) { return c.trim(); })
+    .find(function (c) { return c.startsWith('apna_admin_csrf='); });
+  if (csrf && requestOptions.method && requestOptions.method !== 'GET') {
+    requestOptions.headers['X-CSRF-Token'] = decodeURIComponent(csrf.slice('apna_admin_csrf='.length));
+  }
   if (requestOptions.body && typeof requestOptions.body !== 'string') {
     requestOptions.headers['Content-Type'] = 'application/json';
     requestOptions.body = JSON.stringify(requestOptions.body);
@@ -401,7 +406,7 @@ function renderOverview() {
     + metricCard('Active bookings', activeBookingCount, '<span class="neutral">Requested, accepted, and in progress</span>', 'calendar')
     + metricCard('Workers to verify', pendingCount, '<strong>Needs review</strong> · keep search trusted', 'users')
     + metricCard('Open support chats', openSupportCount, '<strong>Needs response</strong> · customer and worker help', 'chat')
-    + metricCard('Verified revenue', 'Rs. ' + (Number(dashboardMetrics.revenue || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }), '<span class="neutral">Confirmed payment events only</span>', 'check')
+    + metricCard('Gross service value', 'Rs. ' + (Number(dashboardMetrics.revenue || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }), '<span class="neutral">Completed bookings agreed value</span>', 'check')
     + '</section>'
     + '<div class="content-grid">'
     + '<section class="panel"><div class="panel-header"><div><h2>Service demand</h2><p>Current bookings by service category</p></div><button class="text-button" type="button" data-view="reports">View report <span aria-hidden="true">→</span></button></div><div class="panel-body">' + (demandHtml ? '<div class="demand-list">' + demandHtml + '</div>' : emptyState('No booking activity yet', 'Service demand will appear when bookings are added.')) + '<p class="demand-note">Aggregated from the database.</p></div></section>'
@@ -716,7 +721,7 @@ function renderReports() {
     + '<section class="panel report-panel"><div class="panel-header"><div><h2>Demand by area</h2><p>Bookings grouped by area</p></div><span class="period-pill">All records</span></div><div class="panel-body"><div class="bar-chart">' + chartRows(areas) + '</div><p class="report-footnote">Use this view to see where worker coverage may need attention.</p></div></section>'
     + '<section class="panel report-panel"><div class="panel-header"><div><h2>Popular services</h2><p>Bookings grouped by category</p></div><span class="period-pill">All records</span></div><div class="panel-body"><div class="bar-chart">' + chartRows(categories) + '</div><p class="report-footnote">Counts are aggregated directly from SQLite.</p></div></section>'
     + '<section class="panel report-panel"><div class="panel-header"><div><h2>Worker performance</h2><p>Verified workers with completed jobs</p></div></div><div class="panel-body"><div class="ranking-list">' + (rankings || emptyState('No verified workers yet', 'Worker performance will appear here after jobs are completed.')) + '</div><p class="report-footnote">Ratings and completed jobs come from the worker records.</p></div></section>'
-    + '<section class="panel report-panel"><div class="panel-header"><div><h2>Activity summary</h2><p>Database-wide marketplace totals</p></div></div><div class="panel-body"><div class="detail-grid"><div class="detail-item"><span class="detail-label">Total bookings</span><span class="detail-value">' + (activity.totalBookings || 0) + '</span></div><div class="detail-item"><span class="detail-label">Completed</span><span class="detail-value">' + (activity.completedBookings || 0) + '</span></div><div class="detail-item"><span class="detail-label">Accepted</span><span class="detail-value">' + (activity.acceptedBookings || 0) + '</span></div><div class="detail-item"><span class="detail-label">Open complaints</span><span class="detail-value">' + (activity.openComplaints || 0) + '</span></div></div><p class="report-footnote">Verified revenue: PKR ' + (Number(activity.verifiedRevenue || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '.</p></div></section>'
+    + '<section class="panel report-panel"><div class="panel-header"><div><h2>Activity summary</h2><p>Database-wide marketplace totals</p></div></div><div class="panel-body"><div class="detail-grid"><div class="detail-item"><span class="detail-label">Total bookings</span><span class="detail-value">' + (activity.totalBookings || 0) + '</span></div><div class="detail-item"><span class="detail-label">Completed</span><span class="detail-value">' + (activity.completedBookings || 0) + '</span></div><div class="detail-item"><span class="detail-label">Accepted</span><span class="detail-value">' + (activity.acceptedBookings || 0) + '</span></div><div class="detail-item"><span class="detail-label">Open complaints</span><span class="detail-value">' + (activity.openComplaints || 0) + '</span></div></div><p class="report-footnote">Gross service value: PKR ' + (Number(activity.verifiedRevenue || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '.</p></div></section>'
     + '</div>';
 }
 
@@ -939,7 +944,7 @@ document.addEventListener('click', function (event) {
   }
   if (event.target.closest('[data-refresh]')) { loadCurrentData(); return; }
   if (event.target.closest('#sign-out')) {
-    apiRequest('/api/auth/logout', { method: 'POST' }).catch(function (error) { showToast(error.message); });
+    apiRequest('/api/admin-auth/logout', { method: 'POST' }).catch(function (error) { showToast(error.message); });
     currentAdmin = null;
     workers = [];
     bookings = [];
@@ -1175,7 +1180,7 @@ document.addEventListener('submit', function (event) {
   const errorRegion = document.getElementById('login-error');
   button.disabled = true;
   errorRegion.textContent = '';
-  apiData('/api/auth/login', {
+  apiData('/api/admin-auth/login', {
     method: 'POST',
     body: { email: form.elements.email.value.trim(), password: form.elements.password.value }
   }).then(function (result) {
@@ -1201,7 +1206,7 @@ document.addEventListener('keydown', function (event) {
 async function startApp() {
   renderLogin();
   try {
-    const result = await apiData('/api/auth/me');
+    const result = await apiData('/api/admin-auth/me');
     setAuthenticated(result.admin);
     await loadCurrentData();
   } catch (error) {
