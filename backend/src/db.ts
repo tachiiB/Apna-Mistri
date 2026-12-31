@@ -10,6 +10,7 @@ export function createDb(dbPath: string = DB_PATH): DatabaseSync {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
+  migrate(db);
   seedData(db);
   return db;
 }
@@ -116,6 +117,14 @@ function initSchema(db: DatabaseSync) {
       created_at TEXT NOT NULL
     );
   `);
+}
+
+function migrate(db: DatabaseSync) {
+  const cols = (db.prepare('PRAGMA table_info(bookings)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!cols.includes('start_requested')) db.exec('ALTER TABLE bookings ADD COLUMN start_requested INTEGER NOT NULL DEFAULT 0');
+  if (!cols.includes('not_yet_count')) db.exec('ALTER TABLE bookings ADD COLUMN not_yet_count INTEGER NOT NULL DEFAULT 0');
+  if (!cols.includes('worker_latitude')) db.exec('ALTER TABLE bookings ADD COLUMN worker_latitude REAL');
+  if (!cols.includes('worker_longitude')) db.exec('ALTER TABLE bookings ADD COLUMN worker_longitude REAL');
 }
 
 function seedData(db: DatabaseSync) {

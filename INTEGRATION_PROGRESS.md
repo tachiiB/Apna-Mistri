@@ -43,7 +43,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 
 ## Parts
 1. [x] Audit, progress log, codebase import to `zain-integration`
-2. [ ] Backend: complete worker/admin event contract (counter-offer, time proposal/answer, actor-tagged WS events) + tests
+2. [x] Backend: complete worker/admin event contract (counter-offer, time proposal/answer, actor-tagged WS events) + tests
 3. [ ] Customer: live WebSocket client; booking negotiation driven by real events
 4. [ ] Customer: job events + live worker location from real events
 5. [ ] Customer: support accept/chat + booking chat replies from real events
@@ -57,3 +57,6 @@ When the backend accepts the action, only real events drive the UI — no demo t
 - Part 1: audit above; fixed `backend/.gitignore` excluding `data/` (survey CSV must ship).
   Binary assets (images/fonts, ~1.5 MB) cannot go through the GitHub snapshot push
   (UTF-8 only) — they stay in the handover ZIP / local copy until a normal git push is possible.
+- Part 2: worker events counter_offer/send_time/accept_time/refuse_time, customer refuse-time,
+  actor-tagged WS events, start_requested/not_yet_count/worker location columns.
+  Tests: typecheck + step1 + step2 + new test_integration (26 WS events) pass.

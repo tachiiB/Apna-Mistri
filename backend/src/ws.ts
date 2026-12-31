@@ -20,7 +20,7 @@ export class WsHub {
     });
   }
 
-  pushToUser(userId: string, event: { type: string; payload: unknown }) {
+  pushToUser(userId: string, event: { type: string; payload: unknown; actor?: string; event?: string }) {
     const sockets = this.clients.get(userId);
     if (!sockets) return;
     const msg = JSON.stringify({ ...event, ts: Date.now() });

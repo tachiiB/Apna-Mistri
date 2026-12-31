@@ -85,7 +85,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
     );
 
     const created = db.prepare('SELECT * FROM bookings WHERE id = ?').get(id);
-    hub.pushToUser(req.customerId!, { type: 'booking:created', payload: created });
+    hub.pushToUser(req.customerId!, { type: 'booking:created', payload: created, actor: 'customer', event: 'created' });
     res.status(201).json(created);
   });
 
@@ -106,7 +106,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
 
     db.prepare(`UPDATE bookings SET customer_offer_pkr = ?, status = 'negotiating' WHERE id = ?`).run(pricePkr, String(req.params.id));
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated });
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer' });
     res.json(updated);
   });
 
@@ -131,7 +131,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
         String(req.params.id),
       );
       const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-      hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated });
+      hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer' });
       res.json(updated);
       return;
     }
@@ -144,7 +144,18 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       `UPDATE bookings SET proposed_day = ?, proposed_from = ?, proposed_to = ?, status = 'timePending', deadline_at = ? WHERE id = ?`,
     ).run(day, from, to, Date.now() + NEW_TIME_LIMIT_MS, String(req.params.id));
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated });
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer' });
+    res.json(updated);
+  });
+
+  // Customer answers "Not yet" to the worker's time: 2-minute countdown to propose another
+  router.post('/:id/refuse-time', (req: AuthedRequest, res) => {
+    const bk = db.prepare('SELECT id FROM bookings WHERE id = ? AND customer_id = ?').get(String(req.params.id), req.customerId!);
+    if (!bk) { res.status(404).json({ error: 'Booking not found' }); return; }
+    db.prepare(`UPDATE bookings SET not_yet_count = not_yet_count + 1, deadline_at = ? WHERE id = ?`)
+      .run(Date.now() + NEW_TIME_LIMIT_MS, String(req.params.id));
+    const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer', event: 'refuse_time' });
     res.json(updated);
   });
 
@@ -170,7 +181,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
        WHERE id = ?`,
     ).run(String(req.params.id));
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated });
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer' });
     res.json(updated);
   });
 
@@ -181,7 +192,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       req.customerId!,
     );
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated });
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer' });
     res.json(updated);
   });
 
@@ -204,52 +215,70 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       return;
     }
 
+    const id = String(req.params.id);
     if (event === 'interested') {
-      db.prepare(`UPDATE bookings SET status = 'negotiating', worker_offer_pkr = COALESCE(?, worker_offer_pkr) WHERE id = ?`).run(
-        pricePkr ?? null,
-        String(req.params.id),
-      );
+      db.prepare(`UPDATE bookings SET status = 'negotiating', worker_offer_pkr = COALESCE(?, worker_offer_pkr) WHERE id = ?`).run(pricePkr ?? null, id);
     } else if (event === 'declined') {
-      db.prepare(`UPDATE bookings SET status = 'declined' WHERE id = ?`).run(String(req.params.id));
+      db.prepare(`UPDATE bookings SET status = 'declined' WHERE id = ?`).run(id);
+    } else if (event === 'counter_offer') {
+      if (!pricePkr || pricePkr <= 0) { res.status(400).json({ error: 'Valid pricePkr required' }); return; }
+      db.prepare(`UPDATE bookings SET status = 'negotiating', worker_offer_pkr = ? WHERE id = ?`).run(pricePkr, id);
     } else if (event === 'price_agreed') {
       db.prepare(
-        `UPDATE bookings
-         SET status = 'timePending',
+        `UPDATE bookings SET status = 'timePending',
              agreed_price_pkr = COALESCE(?, customer_offer_pkr, worker_offer_pkr),
-             proposed_day = COALESCE(?, slot_day),
-             proposed_from = COALESCE(?, slot_from),
-             proposed_to = COALESCE(?, slot_to),
-             deadline_at = ?
+             proposed_day = COALESCE(?, slot_day), proposed_from = COALESCE(?, slot_from),
+             proposed_to = COALESCE(?, slot_to), deadline_at = ?
          WHERE id = ?`,
-      ).run(pricePkr ?? null, day ?? null, from ?? null, to ?? null, Date.now() + NEW_TIME_LIMIT_MS, String(req.params.id));
+      ).run(pricePkr ?? null, day ?? null, from ?? null, to ?? null, Date.now() + NEW_TIME_LIMIT_MS, id);
+    } else if (event === 'send_time') {
+      if (!day || !from || !to) { res.status(400).json({ error: 'day, from, to are required' }); return; }
+      db.prepare(`UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, deadline_at = NULL WHERE id = ?`)
+        .run(day, from, to, id);
+    } else if (event === 'accept_time') {
+      db.prepare(
+        `UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
+             slot_day = COALESCE(proposed_day, slot_day), slot_from = COALESCE(proposed_from, slot_from),
+             slot_to = COALESCE(proposed_to, slot_to), deadline_at = NULL
+         WHERE id = ?`,
+      ).run(id);
+    } else if (event === 'refuse_time') {
+      db.prepare(`UPDATE bookings SET status = 'timePending', deadline_at = ? WHERE id = ?`).run(Date.now() + NEW_TIME_LIMIT_MS, id);
     } else if (event === 'departed' || event === 'arrived' || event === 'request_start' || event === 'request_completion') {
       const stageMap: Record<string, string> = {
-        departed: 'departed',
-        arrived: 'arrived',
-        request_start: 'arrived',
-        request_completion: 'completionRequested',
+        departed: 'departed', arrived: 'arrived', request_start: 'arrived', request_completion: 'completionRequested',
       };
-      db.prepare('UPDATE bookings SET job_stage = ? WHERE id = ?').run(stageMap[event], String(req.params.id));
-      hub.pushToUser(req.customerId!, { type: 'job:event', payload: { bookingId: String(req.params.id), event, stage: stageMap[event] } });
+      db.prepare('UPDATE bookings SET job_stage = ?, start_requested = ? WHERE id = ?')
+        .run(stageMap[event], event === 'request_start' ? 1 : 0, id);
+      hub.pushToUser(req.customerId!, {
+        type: 'job:event',
+        payload: { bookingId: id, event, stage: stageMap[event] },
+        actor: 'worker', event,
+      });
     } else if (event === 'location' && typeof latitude === 'number' && typeof longitude === 'number') {
+      db.prepare('UPDATE bookings SET worker_latitude = ?, worker_longitude = ? WHERE id = ?').run(latitude, longitude, id);
       hub.pushToUser(req.customerId!, {
         type: 'worker:location',
-        payload: { bookingId: String(req.params.id), latitude, longitude },
+        payload: { bookingId: id, latitude, longitude },
+        actor: 'worker', event,
       });
       res.json({ ok: true });
+      return;
+    } else {
+      res.status(400).json({ error: `Unknown worker event: ${event}` });
       return;
     }
 
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated });
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'worker', event });
     res.json(updated);
   });
 
   // Customer confirms job start -> inProgress (BACKEND(job-events))
   router.post('/:id/confirm-start', (req: AuthedRequest, res) => {
-    db.prepare(`UPDATE bookings SET job_stage = 'inProgress' WHERE id = ? AND customer_id = ?`).run(String(req.params.id), req.customerId!);
+    db.prepare(`UPDATE bookings SET job_stage = 'inProgress', start_requested = 0 WHERE id = ? AND customer_id = ?`).run(String(req.params.id), req.customerId!);
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'job:event', payload: { bookingId: String(req.params.id), stage: 'inProgress' } });
+    hub.pushToUser(req.customerId!, { type: 'job:event', payload: { bookingId: String(req.params.id), stage: 'inProgress' }, actor: 'customer', event: 'confirm_start' });
     res.json(updated);
   });
 
@@ -257,7 +286,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   router.post('/:id/confirm-complete', (req: AuthedRequest, res) => {
     db.prepare(`UPDATE bookings SET job_stage = 'completed' WHERE id = ? AND customer_id = ?`).run(String(req.params.id), req.customerId!);
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'job:event', payload: { bookingId: String(req.params.id), stage: 'completed' } });
+    hub.pushToUser(req.customerId!, { type: 'job:event', payload: { bookingId: String(req.params.id), stage: 'completed' }, actor: 'customer', event: 'confirm_complete' });
     res.json(updated);
   });
 
@@ -307,7 +336,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       .run(String(req.params.id), sender || 'customer', text?.trim() || '', photoUrl || '', now);
 
     const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(cur.lastInsertRowid);
-    hub.pushToUser(req.customerId!, { type: 'chat:message', payload: msg });
+    hub.pushToUser(req.customerId!, { type: 'chat:message', payload: msg, actor: sender || 'customer' });
     res.status(201).json(msg);
   });
 

@@ -48,7 +48,7 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
       req.customerId!,
     );
     const updated = db.prepare('SELECT * FROM support_queries WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'support:accepted', payload: updated });
+    hub.pushToUser(req.customerId!, { type: 'support:accepted', payload: updated, actor: 'admin', event: 'accepted' });
     res.json(updated);
   });
 
@@ -76,7 +76,7 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
       .run(String(req.params.id), sender || 'customer', text.trim(), new Date().toISOString());
 
     const msg = db.prepare('SELECT * FROM support_messages WHERE id = ?').get(cur.lastInsertRowid);
-    hub.pushToUser(req.customerId!, { type: 'support:message', payload: msg });
+    hub.pushToUser(req.customerId!, { type: 'support:message', payload: msg, actor: sender || 'customer' });
     res.status(201).json(msg);
   });
 
