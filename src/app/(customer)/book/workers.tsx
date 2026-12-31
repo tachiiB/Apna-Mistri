@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { useLanguage } from '../../../i18n';
 import { sampleWorkers } from '../../../data/workers';
 import { WorkersScreen } from '../../../screens/WorkersScreen';
+import { isDemoMode } from '../../../services/demoMode';
+import { useNearbyWorkers } from '../../../state/useNearbyWorkers';
 import { useSearch } from '../../../state/SearchProvider';
 import { goBack } from '../../../utils/navigation';
 
@@ -13,23 +15,26 @@ export default function WorkersRoute() {
   const { declined } = useLocalSearchParams<{ declined?: string }>();
   const { search, update } = useSearch();
   const [showDeclined, setShowDeclined] = useState(declined === '1');
+  const { result } = useNearbyWorkers(search.category, search.location);
   if (!search.category) return <Redirect href="/book" />;
 
+  // Live: real nearby workers of this category. Sample workers only in demo mode.
+  const workers = isDemoMode()
+    ? sampleWorkers
+    : result?.status === 'found'
+      ? result.workers.map((n) => n.worker)
+      : [];
   const lastClosed = search.closed.at(-1)?.workerId;
   return (
     <WorkersScreen
       search={search}
       category={search.category}
-      workers={sampleWorkers}
-      declinedBy={
-        (showDeclined && sampleWorkers.find((worker) => worker.id === lastClosed)) || null
-      }
+      workers={workers}
+      declinedBy={(showDeclined && workers.find((worker) => worker.id === lastClosed)) || null}
       onDismissDeclined={() => setShowDeclined(false)}
       onBack={goBack}
-      // The form is not below this screen when the search was reopened.
       onEdit={() => router.dismissTo('/book')}
       onViewProfile={(worker) => {
-        // A slot belongs to one worker, so another profile starts without one.
         update({ worker, slot: worker.id === search.worker?.id ? search.slot : null });
         router.push('/book/worker');
       }}

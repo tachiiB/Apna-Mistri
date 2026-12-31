@@ -4,6 +4,7 @@ import { useLanguage } from '../../../i18n';
 import { sampleWorkers } from '../../../data/workers';
 import { SetupScreen } from '../../../screens/SetupScreen';
 import { workersApi } from '../../../services/workers';
+import { isDemoMode } from '../../../services/demoMode';
 import { useCustomer } from '../../../state/CustomerProvider';
 import { useSearch } from '../../../state/SearchProvider';
 import { goBack } from '../../../utils/navigation';
@@ -22,9 +23,9 @@ export default function SetupRoute() {
           location: search.location || profile.address,
           description,
         });
-        update({ description, offers: nearby.length ? nearby.map((n) => n.worker) : sampleWorkers });
+        update({ description, offers: nearby.length ? nearby.map((n) => n.worker) : isDemoMode() ? sampleWorkers : [] });
       } catch {
-        update({ description, offers: sampleWorkers });
+        update({ description, offers: isDemoMode() ? sampleWorkers : [] });
       }
       router.push('/book/offers');
     } else {

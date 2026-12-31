@@ -107,76 +107,94 @@ export const bookingsApi = {
 
   async counter(localId: string, pricePkr: number) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/counter`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/counter`, {
       method: 'POST',
       headers: await authHeaders(),
       body: JSON.stringify({ pricePkr }),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async acceptOffer(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-offer`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-offer`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async refuseTime(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-time`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-time`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async proposeTime(localId: string, slot: { day: string; from: string; to: string }) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
       method: 'POST',
       headers: await authHeaders(),
       body: JSON.stringify(slot),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async reportMissedTime(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/missed-time`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/missed-time`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async acceptTime(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-time`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-time`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async endNegotiation(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/end-negotiation`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/end-negotiation`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async confirmStart(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-start`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-start`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+  },
+
+  async refuseStart(localId: string) {
+    const id = getServerBookingId(localId);
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-start`, {
+      method: 'POST',
+      headers: await authHeaders(),
+    });
+    if (!res.ok) throw new Error(`Refuse start failed (${res.status})`);
   },
 
   async confirmComplete(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-complete`, {
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-complete`, {
       method: 'POST',
       headers: await authHeaders(),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
   async rate(localId: string, stars: number, comment = '') {
@@ -186,6 +204,7 @@ export const bookingsApi = {
       headers: await authHeaders(),
       body: JSON.stringify({ stars, comment }),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
     if (!res.ok) throw new Error(`Rating failed (${res.status})`);
     return res.json();
   },
@@ -197,6 +216,7 @@ export const bookingsApi = {
       headers: await authHeaders(),
       body: JSON.stringify({ sender: 'customer', text, photoUrl }),
     });
+    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
     if (!res.ok) throw new Error(`Send message failed (${res.status})`);
     return res.json();
   },

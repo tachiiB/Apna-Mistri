@@ -182,6 +182,7 @@ export function useBookingFlow(
         const name = firstName(booking.worker);
         if (missedReplies >= MAX_MISSED_REPLIES) {
           patch(id, { status: 'ended', hold: null, missedReplies });
+          if (isLiveBooking(id)) bookingsApi.reportMissedTime(id).catch(() => {});
           notify(booking, {
             icon: 'close-circle',
             title: t('Your request ended'),

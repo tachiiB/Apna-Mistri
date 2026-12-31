@@ -55,7 +55,7 @@ const QUICK_ACTIONS: readonly {
 }[] = [
   { label: 'How It Works', icon: 'text-box-outline', opens: 'guide' },
   { label: 'Find Workers', icon: 'hard-hat', sand: true, opens: 'workers' },
-  { label: 'Trusted Professionals', icon: 'shield-check' },
+  { label: 'Trusted Professionals', icon: 'shield-check', opens: 'workers' },
   { label: '24/7 Support', icon: 'headset', sand: true, opens: 'support' },
 ];
 

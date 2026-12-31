@@ -27,14 +27,14 @@ export type NegotiationContext = {
  * It starts over when the screen opens again.
  */
 export function useNegotiation(worker: Worker, context: NegotiationContext) {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    createMessage(
-      'worker',
-      t('Assalam o Alaikum! I can do the work. My offer is {price}.', {
-        price: formatPkr(worker.offerPkr),
-      }),
-    ),
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    isDemoMode()
+      ? [createMessage('worker', t('Assalam o Alaikum! I can do the work. My offer is {price}.', { price: formatPkr(worker.offerPkr) }))]
+      : [],
+  );
+  // One idempotency key per negotiation talk, not per worker forever.
+  const [talkIdValue] = useState(() => `urgent-${worker.id}-${Date.now()}`);
+  const talkId = useRef(talkIdValue);
   const [counterPkr, setCounterPkr] = useState<number | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [workerOfferPkr, setWorkerOfferPkr] = useState(worker.offerPkr);
@@ -59,6 +59,8 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
         setWorkerOfferPkr(amountPkr);
         setCounterPkr(null);
         add(createMessage('worker', t('I can do it for {price}.', { price: formatPkr(amountPkr) })));
+      } else if (event.event === 'declined') {
+        add(createMessage('worker', t('Sorry, I cannot take this job.')));
       } else if (event.event === 'interested') {
         const amountPkr = Number(event.payload?.worker_offer_pkr);
         if (amountPkr) setWorkerOfferPkr(amountPkr);
@@ -72,7 +74,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
 
   const ensureServerBooking = async (): Promise<string> => {
     if (serverBookingId.current) return serverBookingId.current;
-    const created = await bookingsApi.create(`urgent-${worker.id}`, {
+    const created = await bookingsApi.create(talkId.current, {
       workerId: worker.id,
       category: context.category,
       mode: 'urgent',
@@ -96,11 +98,23 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
     workerOfferPkr,
     /** Server booking created for this talk, once the backend accepted it. */
     getServerBookingId: () => serverBookingId.current,
+    /** Confirm on the server: accept the worker offer (urgent confirms at once). */
+    confirmOnServer: async () => {
+      if (isDemoMode() && !serverBookingId.current) return;
+      await ensureServerBooking();
+      setServerBookingId(talkId.current, serverBookingId.current!);
+      if (!agreed) await bookingsApi.acceptOffer(talkId.current);
+    },
+    endOnServer: async () => {
+      if (!serverBookingId.current) return;
+      setServerBookingId(talkId.current, serverBookingId.current);
+      await bookingsApi.endNegotiation(talkId.current).catch(() => {});
+    },
     send: (text: string, image?: ChatImage) => {
       add(createMessage('customer', text, image));
       if (serverBookingId.current) {
-        setServerBookingId(`urgent-${worker.id}`, serverBookingId.current);
-        bookingsApi.sendMessage(`urgent-${worker.id}`, text, image?.dataUrl || image?.uri || '').catch(() => {});
+        setServerBookingId(talkId.current, serverBookingId.current);
+        bookingsApi.sendMessage(talkId.current, text, image?.dataUrl || image?.uri || '').catch(() => {});
       }
     },
     offer: (amountPkr: number) => {
@@ -113,7 +127,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
       setCounterPkr(amountPkr);
       const sendOffer = (attempt: number) => {
         ensureServerBooking()
-          .then(() => bookingsApi.counter(`urgent-${worker.id}`, amountPkr))
+          .then(() => bookingsApi.counter(talkId.current, amountPkr))
           .catch(() => {
             if (isDemoMode()) {
               demoTimer.current = setTimeout(() => {

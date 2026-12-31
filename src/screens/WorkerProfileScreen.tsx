@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -21,7 +21,7 @@ type Props = {
   /** The search window. The free slots are inside it. */
   searchWindow: TimeSlot;
   selected: TimeSlot | null;
-  onSelect: (slot: TimeSlot) => void;
+  onSelect: (slot: TimeSlot | null) => void;
   onBack: () => void;
   onRequest: () => void;
 };
@@ -38,8 +38,15 @@ export function WorkerProfileScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const name = firstName(worker);
-  // Really-free slots from the server; the window's slots until/unless it answers.
-  const [slots, setSlots] = useState<TimeSlot[]>(() => hourSlots(searchWindow));
+  // Really-free slots from the server. Empty until it answers; an empty
+  // answer means no free slots (never invent availability).
+  const [slots, setSlots] = useState<TimeSlot[]>([]);
+  const selectedRef = useRef(selected);
+  const onSelectRef = useRef(onSelect);
+  useEffect(() => {
+    selectedRef.current = selected;
+    onSelectRef.current = onSelect;
+  }, [selected, onSelect]);
   useEffect(() => {
     let cancelled = false;
     workersApi
@@ -47,9 +54,11 @@ export function WorkerProfileScreen({
       .then((free) => {
         if (cancelled) return;
         const inWindow = hourSlots(searchWindow).filter((slot) =>
-          free.some((f) => f.from === slot.from),
+          free.some((f) => f.day === slot.day && f.from === slot.from),
         );
-        if (inWindow.length) setSlots(inWindow);
+        setSlots(inWindow);
+        const sel = selectedRef.current;
+        if (sel && !inWindow.some((slot) => slot.from === sel.from)) onSelectRef.current(null);
       })
       .catch(() => {});
     return () => {

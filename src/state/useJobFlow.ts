@@ -120,7 +120,8 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
           { startRequested: false },
           createMessage('customer', t('Not yet, please wait a little.')),
         );
-        if (isDemoMode() && !isLiveBooking(id)) later(() => workerAsksToStart(id), DEMO_ASK_AGAIN_MS);
+        if (isLiveBooking(id)) bookingsApi.refuseStart(id).catch(() => {});
+        else if (isDemoMode()) later(() => workerAsksToStart(id), DEMO_ASK_AGAIN_MS);
       },
       /** Completes the job and closes its chat. */
       confirmCompletion: (id: string) => {
@@ -140,8 +141,8 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
       rateWorker: (id: string, rating: number) => {
         const booking = read(id);
         if (booking?.job.stage !== 'completed' || booking.job.rating !== null) return;
-        bookingsApi.rate(id, rating).catch(() => {});
         update(id, { rating });
+        bookingsApi.rate(id, rating).catch(() => update(id, { rating: null }));
       },
       /** A real job step from the worker's phone. */
       applyJobEvent: (serverEvent: ServerEvent) => {
