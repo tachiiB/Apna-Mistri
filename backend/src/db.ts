@@ -243,6 +243,14 @@ function initSchema(db: DatabaseSync) {
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','succeeded','failed','refunded')),
       provider_reference TEXT DEFAULT '', created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS push_tokens (
+      token TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK(role IN ('customer','worker')),
+      user_id TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT 'unknown',
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS complaints (
       id TEXT PRIMARY KEY, booking_id TEXT REFERENCES bookings(id),
       customer_id TEXT REFERENCES customers(id), worker_id TEXT REFERENCES workers(id),
@@ -345,6 +353,7 @@ function migrate(db: DatabaseSync) {
   addColumnIfMissing(db, 'worker_support_messages', 'read_at', 'TEXT');
   addColumnIfMissing(db, 'ratings', 'moderation_status', "TEXT NOT NULL DEFAULT 'visible'");
   addColumnIfMissing(db, 'ratings', 'moderation_note', "TEXT DEFAULT ''");
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_push_tokens_owner ON push_tokens(role, user_id)`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_idempotency
            ON bookings(customer_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
 }

@@ -9,6 +9,7 @@ import { createMapsRouter } from './routes/maps.js';
 import { createBookingsRouter } from './routes/bookings.js';
 import { createSupportRouter } from './routes/support.js';
 import { createWorkerRouter } from './routes/worker.js';
+import { createPushRouter } from './routes/push.js';
 import { createAdminRouter, createAdminAuthRouter, assertAdminConfig } from './routes/admin.js';
 import { estimateFairPrice, getModelMeta, trainPriceModel } from './priceModel.js';
 import { WsHub, identityFromUpgrade } from './ws.js';
@@ -91,6 +92,7 @@ export function buildServer(dbPath?: string) {
   app.use('/api/bookings', createBookingsRouter(db, hub));
   app.use('/api/support', createSupportRouter(db, hub));
   app.use('/api/worker', createWorkerRouter(db, hub));
+  app.use('/api/push', createPushRouter(db));
   app.use('/api/admin-auth', createAdminAuthRouter(db)); // admin login/me/logout (separate from customer /api/auth)
   app.use('/api/admin', createAdminRouter(db, hub));
 

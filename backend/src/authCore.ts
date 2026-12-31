@@ -87,3 +87,12 @@ export const requireAuth = requireRole('customer');
 export const requireCustomer = requireAuth;
 /** Worker-only routes. A customer token gets 403, not access. */
 export const requireWorker = requireRole('worker');
+
+/** Either signed-in role (customer or worker); identity from JWT only. */
+export function requireAny(req: AuthedRequest, res: Response, next: NextFunction) {
+  const identity = verifyAccessToken(bearerToken(req));
+  if (!identity) { res.status(401).json({ error: 'Authentication required' }); return; }
+  req.role = identity.role;
+  if (identity.role === 'customer') req.customerId = identity.sub; else req.workerId = identity.sub;
+  next();
+}
