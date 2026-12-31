@@ -11,11 +11,11 @@ export default function CallRoute() {
   useLanguage();
   const { id, incoming } = useLocalSearchParams<{ id: string; incoming?: string }>();
   const { bookings } = useCustomer();
+  const booking = bookings.find((item) => item.id === id);
   const { status, seconds, muted, speakerOn, answer, toggleMute, toggleSpeaker } = useCall(
     incoming === '1',
+    booking?.worker.phone,
   );
-
-  const booking = bookings.find((item) => item.id === id);
   if (!booking) return <Redirect href="/bookings" />;
 
   return (

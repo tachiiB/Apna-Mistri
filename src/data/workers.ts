@@ -12,6 +12,8 @@ export type Worker = {
   yearsExperience: number;
   /** Opening offer for an urgent job, and the estimate of a scheduled one. */
   offerPkr: number;
+  /** For the real phone call; sent by the server. */
+  phone?: string;
 };
 
 /** A worker found by service, as the server sends it. */

@@ -50,7 +50,7 @@ export function createWorkersRouter(db: DatabaseSync): Router {
 
     const rows = db
       .prepare(
-        `SELECT id, name, area, latitude, longitude, rating, jobs, years_experience, offer_pkr
+        `SELECT id, name, area, latitude, longitude, rating, jobs, years_experience, offer_pkr, phone
          FROM workers
          WHERE category = ? AND verified = 1 AND available = 1`,
       )
@@ -64,6 +64,7 @@ export function createWorkersRouter(db: DatabaseSync): Router {
       jobs: number;
       years_experience: number;
       offer_pkr: number;
+      phone: string;
     }>;
 
     const [custLat, custLon] = resolveCoords(location, lat, lon);
@@ -85,6 +86,7 @@ export function createWorkersRouter(db: DatabaseSync): Router {
           jobs: point.jobs,
           yearsExperience: point.years_experience,
           offerPkr: fair.estimatedPkr,
+          phone: point.phone,
         },
         area: point.area,
         distanceKm,

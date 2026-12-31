@@ -19,6 +19,7 @@ type ApiNearbyRow = {
     jobs: number;
     yearsExperience: number;
     offerPkr: number;
+    phone?: string;
   };
   area: string;
   distanceKm: number;

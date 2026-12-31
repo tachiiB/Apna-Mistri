@@ -50,7 +50,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 6. [x] Customer: urgent negotiation from real events
 7. [x] Customer: load bookings/support from server on login (persistence)
 8. [x] Customer: real free slots, real map on Offers, chat photo upload, profile photo
-9. [ ] Customer: real phone dial for calls; Expo Go check + run instructions
+9. [x] Customer: real phone dial for calls; Expo Go check + run instructions
 10. [ ] Blocked/external: push notifications (EAS dev build), in-app VoIP, worker/admin module merge (second ZIP)
 
 ## Log
@@ -76,3 +76,12 @@ When the backend accepts the action, only real events drive the UI — no demo t
 - Part 8: server free slots on worker profile (window fallback offline), real OSM map on
   urgent Offers, chat photo upload (capped data URL), registration photo shown in Profile,
   fixed pre-existing LocationPicker lint error. Tests: tsc + full expo lint clean.
+- Part 9: real phone dial (tel:) with worker number from server; demo sequence only without
+  a number. Expo Go check: backend /health ok; Metro manifest served; Android entry bundle
+  built HTTP 200, 1605 modules. Zain's phone must run backend+Expo on his own PC/LAN
+  (start-app.bat + backend npm start, same Wi-Fi, Expo Go scan QR) — cannot test his phone here.
+- Secret scan (all pushed parts + staged): no .env/keys/tokens/CNIC/personal phone;
+  only seeded demo login customer@demo.test/demo1234 and seeded worker demo numbers,
+  labelled demo in docs. .gitignore now covers .env, .env.*, *.db, node_modules.
+- GPT/ChatGPT: no part needed it; all parts done directly. Flagged external parts remain
+  push notifications + in-app VoIP + worker/admin merge (second ZIP).

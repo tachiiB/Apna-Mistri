@@ -53,6 +53,7 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
     jobs: num(row.worker_jobs),
     yearsExperience: num(row.worker_years),
     offerPkr: num(row.worker_base_offer, num(row.worker_offer_pkr, 1500)),
+    phone: str(row.worker_phone) || undefined,
   };
   const status = str(row.status, 'waiting') as BookingStatus;
   const messages = (await customerDataApi.listBookingMessages(row.id)).map((m) =>

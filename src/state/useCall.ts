@@ -1,22 +1,36 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Linking } from 'react-native';
 
 /** `ringing` is an incoming call that has not been answered; `calling` is one we make. */
 export type CallStatus = 'ringing' | 'calling' | 'connecting' | 'connected';
 
 /**
- * BACKEND(calls), demo only: nobody is called and there is no sound. The customer
- * "answers" by itself after this long. Replace the timers with the calling service's
- * events, and pass `muted` and `speakerOn` on to it.
+ * Real call: with the worker's number, the phone's own dialer makes the call
+ * (`tel:`), which works in Expo Go. Without a number (offline demo) the screen
+ * plays the old connecting sequence. In-app VoIP needs the worker app + a
+ * WebRTC service; mute/speaker then pass to that service.
  */
 const DEMO_ANSWER_MS = 3000;
 const DEMO_CONNECT_MS = 1200;
 
 /** One voice call. It starts with the screen and ends when the screen closes. */
-export function useCall(incoming = false) {
+export function useCall(incoming = false, phone?: string) {
   const [status, setStatus] = useState<CallStatus>(incoming ? 'ringing' : 'calling');
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
+  const dialled = useRef(false);
+
+  const dial = () => {
+    if (!phone || dialled.current) return;
+    dialled.current = true;
+    Linking.openURL(`tel:${phone}`).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!incoming) dial();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     // Rings until it is answered or declined.
@@ -38,7 +52,10 @@ export function useCall(incoming = false) {
     seconds,
     muted,
     speakerOn,
-    answer: () => setStatus('connecting'),
+    answer: () => {
+      dial();
+      setStatus('connecting');
+    },
     toggleMute: () => setMuted((on) => !on),
     toggleSpeaker: () => setSpeakerOn((on) => !on),
   };
