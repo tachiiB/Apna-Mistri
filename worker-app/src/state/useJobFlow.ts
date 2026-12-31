@@ -78,7 +78,7 @@ export function useJobFlow(
         if (watches.current.has(id)) watches.current.set(id, sub); else sub.remove();
       })();
     }
-  }, [records, demo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [records, demo]);
   useEffect(() => () => { for (const sub of watches.current.values()) sub.remove(); watches.current.clear(); }, []);
   const reportLocation = (_id: string) => {};
 
