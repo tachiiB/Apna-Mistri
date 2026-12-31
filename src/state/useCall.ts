@@ -18,7 +18,10 @@ const DEMO_CONNECT_MS = 1200;
 
 /** One voice call. It starts with the screen and ends when the screen closes. */
 export function useCall(incoming = false, phone?: string) {
-  const [status, setStatus] = useState<CallStatus>(incoming ? 'ringing' : 'calling');
+  // With a real number the call is handed to the phone dialer at once.
+  const [status, setStatus] = useState<CallStatus>(
+    incoming ? 'ringing' : phone && !isDemoMode() ? 'connected' : 'calling',
+  );
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
@@ -38,12 +41,9 @@ export function useCall(incoming = false, phone?: string) {
   useEffect(() => {
     // Rings until it is answered or declined.
     if (status === 'ringing') return;
-    if (!isDemoMode() && status !== 'connected') {
-      // Handed to the phone dialer: show the call screen timer. No number and
-      // no demo mode: stay in 'calling' rather than inventing an answer.
-      if (phone) setStatus('connected');
-      return;
-    }
+    // No demo mode: no simulated connecting sequence. A call with no number
+    // stays in 'calling' rather than inventing an answer.
+    if (!isDemoMode() && status !== 'connected') return;
     if (status === 'connected') {
       const startedAt = Date.now();
       const timer = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 500);
@@ -63,7 +63,7 @@ export function useCall(incoming = false, phone?: string) {
     speakerOn,
     answer: () => {
       dial();
-      setStatus('connecting');
+      setStatus(phone && !isDemoMode() ? 'connected' : 'connecting');
     },
     toggleMute: () => setMuted((on) => !on),
     toggleSpeaker: () => setSpeakerOn((on) => !on),
