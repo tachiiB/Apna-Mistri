@@ -4,11 +4,14 @@ export type CustomerProfile = {
   phone: string;
   /** Every new booking starts with it. */
   address: string;
+  /** Registration photo (data URL from the server), or null for initials. */
+  photoUri: string | null;
 };
 
-/** BACKEND(sample-data): what the customer entered at registration. */
+/** Shown until the server profile loads; then replaced by the registration details. */
 export const sampleProfile: CustomerProfile = {
   name: 'Ali Khan',
   phone: '+92 300 1234567',
   address: 'DHA Phase 5, Lahore',
+  photoUri: null,
 };

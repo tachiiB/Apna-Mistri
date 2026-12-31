@@ -99,7 +99,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
       add(createMessage('customer', text, image));
       if (serverBookingId.current) {
         setServerBookingId(`urgent-${worker.id}`, serverBookingId.current);
-        bookingsApi.sendMessage(`urgent-${worker.id}`, text, image?.uri || '').catch(() => {});
+        bookingsApi.sendMessage(`urgent-${worker.id}`, text, image?.dataUrl || image?.uri || '').catch(() => {});
       }
     },
     offer: (amountPkr: number) => {

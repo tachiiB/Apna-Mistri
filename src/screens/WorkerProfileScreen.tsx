@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -11,6 +12,7 @@ import { WorkerSummary } from '../components/WorkerSummary';
 import type { Category } from '../data/categories';
 import { firstName, type Worker } from '../data/workers';
 import { colors, createStyles, radii, scale, spacing } from '../theme';
+import { workersApi } from '../services/workers';
 import { hourSlots, type TimeSlot } from '../utils/bookingTimes';
 
 type Props = {
@@ -36,6 +38,24 @@ export function WorkerProfileScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const name = firstName(worker);
+  // Really-free slots from the server; the window's slots until/unless it answers.
+  const [slots, setSlots] = useState<TimeSlot[]>(() => hourSlots(searchWindow));
+  useEffect(() => {
+    let cancelled = false;
+    workersApi
+      .freeSlots(worker.id, searchWindow.day)
+      .then((free) => {
+        if (cancelled) return;
+        const inWindow = hourSlots(searchWindow).filter((slot) =>
+          free.some((f) => f.from === slot.from),
+        );
+        if (inWindow.length) setSlots(inWindow);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [worker.id, searchWindow]);
 
   return (
     <View style={styles.screen}>
@@ -61,7 +81,7 @@ export function WorkerProfileScreen({
             })}
           </AppText>
           <View style={styles.slots}>
-            {hourSlots(searchWindow).map((slot) => {
+            {slots.map((slot) => {
               const active = slot.from === selected?.from;
               return (
                 <Pressable

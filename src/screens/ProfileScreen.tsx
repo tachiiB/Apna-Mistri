@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Pressable, ScrollView, TextInput, View } from 'react-native';
 
 import { t } from '../i18n';
 import { AppText } from '../components/AppText';
@@ -113,9 +113,13 @@ export function ProfileScreen({
         >
           <Card style={styles.identity}>
             <View style={styles.avatar}>
-              <AppText weight="bold" maxFontSizeMultiplier={1} style={styles.initials}>
-                {initials(profile.name)}
-              </AppText>
+              {profile.photoUri ? (
+                <Image source={{ uri: profile.photoUri }} style={styles.avatarPhoto} accessible={false} />
+              ) : (
+                <AppText weight="bold" maxFontSizeMultiplier={1} style={styles.initials}>
+                  {initials(profile.name)}
+                </AppText>
+              )}
             </View>
             <View style={styles.identityTexts}>
               {draft ? (
@@ -285,6 +289,7 @@ const styles = createStyles({
     alignItems: 'center',
     gap: 11,
   },
+  avatarPhoto: { width: 54, height: 54, borderRadius: 27 },
   avatar: {
     width: 54,
     height: 54,

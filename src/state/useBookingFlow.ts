@@ -352,7 +352,7 @@ export function useBookingFlow(
       sendMessage: (id: string, text: string, image?: ChatImage) => {
         // The chat closes with the job.
         if (read(id)?.job.stage === 'completed') return;
-        bookingsApi.sendMessage(id, text, image?.uri || '').catch(() => {});
+        bookingsApi.sendMessage(id, text, image?.dataUrl || image?.uri || '').catch(() => {});
         patch(id, { messages: say(id, 'customer', text, image) });
       },
       /** A real worker action from the server, applied with the same rules/messages as the demo. */

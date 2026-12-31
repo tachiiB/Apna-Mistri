@@ -1,5 +1,6 @@
 import type { Category } from '../../data/categories';
 import type { NearbyWorker } from '../../data/workers';
+import type { TimeSlot } from '../../utils/bookingTimes';
 
 /** What the app needs from the server to find workers. */
 export type WorkersApi = {
@@ -9,4 +10,6 @@ export type WorkersApi = {
    * reached.
    */
   findNearby: (search: { category: Category; location: string; description?: string }) => Promise<NearbyWorker[]>;
+  /** The worker's really-free one-hour slots that day (booked ones removed by the server). */
+  freeSlots: (workerId: string, day: string) => Promise<TimeSlot[]>;
 };

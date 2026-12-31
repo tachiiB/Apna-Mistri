@@ -219,24 +219,24 @@ export const customerDataApi = {
     if (!res.ok) throw new Error(`List bookings failed (${res.status})`);
     return (await res.json()) as ServerBookingRow[];
   },
-  async listBookingMessages(serverId: string): Promise<Array<Record<string, unknown>>> {
+  async listBookingMessages(serverId: string): Promise<Record<string, unknown>[]> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${serverId}/messages`, {
       headers: await authHeaders(),
     });
     if (!res.ok) return [];
-    return (await res.json()) as Array<Record<string, unknown>>;
+    return (await res.json()) as Record<string, unknown>[];
   },
   async listSupport(): Promise<ServerSupportRow[]> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support`, { headers: await authHeaders() });
     if (!res.ok) throw new Error(`List support failed (${res.status})`);
     return (await res.json()) as ServerSupportRow[];
   },
-  async listSupportMessages(referenceId: string): Promise<Array<Record<string, unknown>>> {
+  async listSupportMessages(referenceId: string): Promise<Record<string, unknown>[]> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support/${referenceId}/messages`, {
       headers: await authHeaders(),
     });
     if (!res.ok) return [];
-    return (await res.json()) as Array<Record<string, unknown>>;
+    return (await res.json()) as Record<string, unknown>[];
   },
 };
 

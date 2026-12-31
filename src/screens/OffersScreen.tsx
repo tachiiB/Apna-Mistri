@@ -7,7 +7,8 @@ import { AppText } from '../components/AppText';
 import { BottomSheet } from '../components/BottomSheet';
 import { Button } from '../components/Button';
 import { FlowHeader } from '../components/FlowHeader';
-import { MapArtwork } from '../components/MapArtwork';
+import { InteractiveMap } from '../components/InteractiveMap';
+import { getCustomerCoords } from '../services/customerBackend';
 import { MdIcon } from '../components/MdIcon';
 import { ScreenBackground } from '../components/ScreenBackground';
 import { SearchDetails } from '../components/SearchDetails';
@@ -41,7 +42,13 @@ export function OffersScreen({ search, onBack, onAccept, onReject, onCancel }: P
       />
       <ScrollView contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, scale(14)) }}>
         <View style={styles.map}>
-          <MapArtwork />
+          <InteractiveMap
+            center={(() => {
+              const c = getCustomerCoords();
+              return c ? { lat: c.latitude, lon: c.longitude } : null;
+            })()}
+            onSelectCoord={() => {}}
+          />
           <View style={styles.ring} />
           <View style={styles.ringSmall} />
           <MdIcon name="map-marker" size={34} color={colors.green} />

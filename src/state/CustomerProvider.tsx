@@ -58,6 +58,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             name: p.full_name,
             phone: p.phone,
             address: p.address,
+            photoUri: p.profile_photo || null,
           }));
         }
       })

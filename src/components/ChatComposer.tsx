@@ -19,7 +19,7 @@ export function ChatComposer({ placeholder, onSend }: Props) {
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
 
-  // BACKEND(photos): upload the photo; for now the message keeps its address on this phone.
+  // The photo uploads with the message as a capped data URL (see chooseImage).
   const sendPhoto = () => chooseImage((image) => onSend('', image));
 
   const send = () => {

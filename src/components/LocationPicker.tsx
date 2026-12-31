@@ -50,10 +50,7 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setSuggestions([]);
-      return;
-    }
+    if (trimmed.length < 2) return;
     const timer = setTimeout(() => {
       mapsApi.search(trimmed).then(setSuggestions).catch(() => setSuggestions([]));
     }, 350);
@@ -105,7 +102,7 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
           ) : null}
         </View>
 
-        {suggestions.length > 0 ? (
+        {query.trim().length >= 2 && suggestions.length > 0 ? (
           <View style={styles.suggestions}>
             {suggestions.slice(0, 4).map((item) => (
               <Pressable

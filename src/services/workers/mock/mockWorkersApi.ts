@@ -1,6 +1,6 @@
 import type { Category } from '../../../data/categories';
 import { sampleWorkers, type NearbyWorker, type Worker } from '../../../data/workers';
-import { bookableDays, formatDay, toMinutes } from '../../../utils/bookingTimes';
+import { bookableDays, formatDay, hourSlots, toMinutes } from '../../../utils/bookingTimes';
 import type { WorkersApi } from '../types';
 
 /**
@@ -101,5 +101,11 @@ export const mockWorkersApi: WorkersApi = {
         distanceKm,
         free: { day: nextDay(from), from, to },
       }));
+  },
+
+  async freeSlots(workerId, day) {
+    const record = records.find(({ worker }) => worker.id === workerId);
+    if (!record) return [];
+    return hourSlots({ day, from: record.from, to: record.to });
   },
 };

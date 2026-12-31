@@ -45,4 +45,11 @@ export const realWorkersApi: WorkersApi = {
       free: r.free,
     }));
   },
+
+  async freeSlots(workerId, day) {
+    const qs = new URLSearchParams({ day }).toString();
+    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/workers/${workerId}/slots?${qs}`);
+    if (!res.ok) throw new Error(`Free slots request failed (${res.status})`);
+    return (await res.json()) as { day: string; from: string; to: string }[];
+  },
 };

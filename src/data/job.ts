@@ -13,7 +13,7 @@ export type JobStage = (typeof JOB_STAGES)[number];
 export const stageIndex = (stage: JobStage) => JOB_STAGES.indexOf(stage);
 
 /** A photo in a chat. The size is needed to show it in its own shape. */
-export type ChatImage = { uri: string; width: number; height: number };
+export type ChatImage = { uri: string; width: number; height: number; /** Uploadable copy for the server. */ dataUrl?: string };
 
 export type ChatMessage = {
   id: string;
