@@ -23,8 +23,10 @@ export async function currentCustomerId(): Promise<string | null> {
 }
 
 /**
- * Live events from the backend (`/ws?userId=`). Reconnects with backoff while mounted.
- * Returns a stop function. Events the customer caused carry `actor: 'customer'`.
+ * Live events from the backend (`/ws?token=`; the server derives identity from the JWT
+ * and rejects unauthenticated sockets). Reconnects with backoff while mounted, re-reading
+ * the session each time so a renewed token is used. Returns a stop function. Events the
+ * customer caused carry `actor: 'customer'`.
  */
 export function connectLiveEvents(onEvent: (event: ServerEvent) => void): () => void {
   let stopped = false;
@@ -33,9 +35,15 @@ export function connectLiveEvents(onEvent: (event: ServerEvent) => void): () => 
   let delay = 1000;
 
   const connect = async () => {
-    const userId = await currentCustomerId();
-    if (stopped || !userId) return;
-    const url = `${getApiBaseUrl().replace(/^http/, 'ws')}/ws?userId=${encodeURIComponent(userId)}`;
+    const session = await readSession();
+    if (stopped) return;
+    if (!session?.accessToken) {
+      // Not signed in yet: keep retrying instead of giving up for good.
+      retry = setTimeout(connect, delay);
+      delay = Math.min(delay * 2, 15000);
+      return;
+    }
+    const url = `${getApiBaseUrl().replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(session.accessToken)}`;
     socket = new WebSocket(url);
     socket.onopen = () => {
       delay = 1000;

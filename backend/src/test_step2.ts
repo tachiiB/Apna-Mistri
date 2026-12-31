@@ -13,7 +13,16 @@ async function runStep2Tests() {
   const addr = server.address() as { port: number };
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?userId=cust-demo-1`);
+  // 1. Login first: the WebSocket requires the JWT (no userId param any more)
+  const loginRes = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: 'customer@demo.test', password: 'demo1234' }),
+  });
+  const { session } = (await loginRes.json()) as { session: { accessToken: string } };
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.accessToken}` };
+
+  const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?token=${session.accessToken}`);
   const wsEvents: Array<{ type: string }> = [];
   await new Promise<void>((resolve) => {
     ws.on('message', (raw) => {
@@ -24,14 +33,6 @@ async function runStep2Tests() {
   });
 
   try {
-    // 1. Login
-    const loginRes = await fetch(`${base}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: 'customer@demo.test', password: 'demo1234' }),
-    });
-    const { session } = (await loginRes.json()) as { session: { accessToken: string } };
-    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.accessToken}` };
 
     // 2. Create Scheduled Booking -> waiting
     const bkRes = await fetch(`${base}/api/bookings`, {

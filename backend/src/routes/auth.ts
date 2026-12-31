@@ -1,34 +1,17 @@
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
+import { requireAuth, signAccessToken, type AuthedRequest } from '../authCore.js';
 
-const ACCESS_SECRET = process.env.JWT_SECRET || 'apna-mistri-dev-access-secret';
+export { requireAuth, type AuthedRequest };
+
 const ACCESS_TTL_MS = 15 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-export type AuthedRequest = Request & { customerId?: string };
-
-export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!token) {
-    res.status(401).json({ error: 'Authentication required' });
-    return;
-  }
-  try {
-    const decoded = jwt.verify(token, ACCESS_SECRET) as { sub: string };
-    req.customerId = decoded.sub;
-    next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired access token' });
-  }
-}
-
 function issueSession(db: DatabaseSync, customerId: string) {
   const expiresAt = Date.now() + ACCESS_TTL_MS;
-  const accessToken = jwt.sign({ sub: customerId }, ACCESS_SECRET, { expiresIn: '15m' });
+  const accessToken = signAccessToken(customerId, 'customer');
   const refreshToken = crypto.randomBytes(32).toString('hex');
   db.prepare('INSERT INTO refresh_tokens (token, customer_id, expires_at, revoked) VALUES (?, ?, ?, 0)').run(
     refreshToken,

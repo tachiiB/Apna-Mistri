@@ -9,9 +9,11 @@ import { createMapsRouter } from './routes/maps.js';
 import { createBookingsRouter } from './routes/bookings.js';
 import { createSupportRouter } from './routes/support.js';
 import { estimateFairPrice, getModelMeta, trainPriceModel } from './priceModel.js';
-import { WsHub } from './ws.js';
+import { WsHub, identityFromUpgrade } from './ws.js';
+import { assertJwtConfig } from './authCore.js';
 
 export function buildServer(dbPath?: string) {
+  assertJwtConfig(); // production: fail clearly if JWT_SECRET is missing/short
   const db = createDb(dbPath);
   trainPriceModel(db);
   const app = express();
@@ -19,7 +21,15 @@ export function buildServer(dbPath?: string) {
   app.use(express.json({ limit: '3mb' }));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    // Reject unauthenticated handshakes: identity is the JWT subject + role.
+    verifyClient: ({ req }, done) => {
+      if (identityFromUpgrade(req)) done(true);
+      else done(false, 401, 'Unauthorized');
+    },
+  });
   const hub = new WsHub();
   hub.attach(wss);
 

@@ -13,7 +13,13 @@ async function run() {
   const { port } = server.address() as { port: number };
   const base = `http://127.0.0.1:${port}`;
   const events: Array<{ type: string; actor?: string; event?: string; payload?: Record<string, unknown> }> = [];
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?userId=cust-demo-1`);
+  // Login first: the WebSocket requires the JWT (no userId param any more)
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: 'customer@demo.test', password: 'demo1234' }),
+  });
+  const { session } = (await login.json()) as { session: { accessToken: string } };
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${session.accessToken}`);
   await new Promise<void>((resolve) => {
     ws.on('message', (raw) => {
       const msg = JSON.parse(raw.toString());
@@ -30,11 +36,6 @@ async function run() {
   };
 
   try {
-    const login = await fetch(`${base}/api/auth/login`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: 'customer@demo.test', password: 'demo1234' }),
-    });
-    const { session } = (await login.json()) as { session: { accessToken: string } };
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.accessToken}` };
     const post = (url: string, body?: unknown) =>
       fetch(`${base}${url}`, { method: 'POST', headers, body: body ? JSON.stringify(body) : undefined });
