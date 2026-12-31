@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { cleanupStaleTokens } from './pushTokens.js';
 import bcrypt from 'bcryptjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ export function createDb(dbPath: string = DB_PATH): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
   migrate(db);
+  cleanupStaleTokens(db);
   // Demo seed only outside production, or when explicitly requested.
   // Demo seed is opt-in only, never in production (admin phase, part 13).
   if (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1') seedData(db);
@@ -353,6 +355,7 @@ function migrate(db: DatabaseSync) {
   addColumnIfMissing(db, 'worker_support_messages', 'read_at', 'TEXT');
   addColumnIfMissing(db, 'ratings', 'moderation_status', "TEXT NOT NULL DEFAULT 'visible'");
   addColumnIfMissing(db, 'ratings', 'moderation_note', "TEXT DEFAULT ''");
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_push_tokens_seen ON push_tokens(last_seen_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_push_tokens_owner ON push_tokens(role, user_id)`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_idempotency
            ON bookings(customer_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);

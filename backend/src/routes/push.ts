@@ -16,7 +16,11 @@ export function createPushRouter(db: DatabaseSync) {
       return;
     }
     const plat = ['ios', 'android', 'web'].includes(platform) ? platform : 'unknown';
-    registerPushToken(db, req.role!, req.role === 'customer' ? req.customerId! : req.workerId!, token, plat);
+    const id = req.role === 'customer' ? req.customerId! : req.workerId!;
+    if (!registerPushToken(db, req.role!, id, token, plat)) {
+      res.status(403).json({ error: 'Push registration unavailable for this account' });
+      return;
+    }
     res.status(201).json({ ok: true });
   });
 

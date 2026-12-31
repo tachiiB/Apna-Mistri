@@ -43,6 +43,27 @@ async function run() {
   assert.equal((await call('POST', '/api/push/token', work, { token: T2, platform: 'ios' })).status, 201);
   assert.deepEqual(tokensFor(db, 'customer', custId), [T1]);
   assert.deepEqual(tokensFor(db, 'worker', workId), [T2]);
+  assert.equal((await call('DELETE', '/api/push/token', undefined, { token: T1 })).status, 401);
+  assert.equal((await call('DELETE', '/api/push/token', cust, { token: [] })).status, 400);
+  // A repeated registration ignores forged identity and refreshes the existing row.
+  db.prepare("UPDATE push_tokens SET last_seen_at = '2000-01-01' WHERE token = ?").run(T1);
+  const repeat = await call('POST', '/api/push/token', cust,
+    { token: T1, role: 'worker', userId: workId, platform: 'android' });
+  assert.equal(repeat.status, 201);
+  assert.deepEqual(repeat.json, { ok: true });
+  assert.deepEqual(tokensFor(db, 'customer', custId), [T1]);
+  assert.deepEqual(tokensFor(db, 'worker', workId), [T2]);
+
+  db.prepare("UPDATE customers SET status='suspended' WHERE id=?").run(custId);
+  assert.deepEqual(tokensFor(db, 'customer', custId), []);
+  assert.equal((await call('POST', '/api/push/token', cust, { token: T2 })).status, 403);
+  db.prepare("UPDATE customers SET status='active' WHERE id=?").run(custId);
+  db.prepare("UPDATE workers SET account_status='suspended' WHERE id=?").run(workId);
+  assert.deepEqual(tokensFor(db, 'worker', workId), []);
+  assert.equal((await call('POST', '/api/push/token', work, { token: T1 })).status, 403);
+  db.prepare("UPDATE workers SET account_status='active' WHERE id=?").run(workId);
+  assert.deepEqual(tokensFor(db, 'worker', workId), [T2]);
+
   // Audience isolation: worker cannot delete customer's token, and vice versa
   const cross = await call('DELETE', '/api/push/token', work, { token: T1 });
   assert.equal(cross.json.removed, false);
@@ -51,16 +72,29 @@ async function run() {
   assert.equal((await call('POST', '/api/push/token', work, { token: T1, platform: 'android' })).status, 201);
   assert.deepEqual(tokensFor(db, 'customer', custId), []);
   assert.ok(tokensFor(db, 'worker', workId).includes(T1));
+  assert.equal((await call('DELETE', '/api/push/token', cust, { token: T1 })).json.removed, false);
   // Own removal works
   const own = await call('DELETE', '/api/push/token', work, { token: T1 });
   assert.equal(own.json.removed, true);
   // Stale cleanup drops old tokens only
   db.prepare("UPDATE push_tokens SET last_seen_at = ? WHERE token = ?")
     .run(new Date(Date.now() - 100 * 864e5).toISOString(), T2);
+  assert.deepEqual(tokensFor(db, 'worker', workId), [], 'exclude stale tokens before cleanup');
   assert.equal(cleanupStaleTokens(db), 1);
+  assert.equal(cleanupStaleTokens(db), 0);
   assert.deepEqual(tokensFor(db, 'worker', workId), []);
 
-  server.close();
+  // A cold start also removes stale tokens without waiting for a new registration.
+  assert.equal((await call('POST', '/api/push/token', cust, { token: T1 })).status, 201);
+  assert.equal((await call('POST', '/api/push/token', work, { token: T2 })).status, 201);
+  db.prepare("UPDATE push_tokens SET last_seen_at='2000-01-01' WHERE token=?").run(T2);
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  db.close();
+  const { createDb } = await import('./db.js');
+  const reopened = createDb(tmpDb);
+  assert.deepEqual(tokensFor(reopened, 'customer', custId), [T1]);
+  assert.equal(reopened.prepare('SELECT 1 FROM push_tokens WHERE token=?').get(T2), undefined);
+  reopened.close();
   fs.rmSync(tmpDb, { force: true });
   console.log('test_push: registry OK');
 }
