@@ -16,6 +16,8 @@ type Props = {
   talk: Pick<NewBooking, 'worker' | 'category' | 'location' | 'slot' | 'description' | 'messages'>;
   /** The customer's counteroffer, or null while they have not made one. */
   counterPkr: number | null;
+  /** The worker's latest price; defaults to their opening offer. */
+  workerOfferPkr?: number;
   /** The worker accepted the counteroffer. */
   agreed: boolean;
   onBack: () => void;
@@ -30,6 +32,7 @@ type Props = {
 export function NegotiationScreen({
   talk,
   counterPkr,
+  workerOfferPkr,
   agreed,
   onBack,
   onSend,
@@ -55,9 +58,9 @@ export function NegotiationScreen({
     >
       {counterPkr === null ? (
         <PriceBiddingCard
-          workerOfferPkr={worker.offerPkr}
-          suggestedPkr={suggestedCounter(worker.offerPkr)}
-          onAccept={() => onConfirm(worker.offerPkr)}
+          workerOfferPkr={workerOfferPkr ?? worker.offerPkr}
+          suggestedPkr={suggestedCounter(workerOfferPkr ?? worker.offerPkr)}
+          onAccept={() => onConfirm(workerOfferPkr ?? worker.offerPkr)}
           onSend={onOffer}
           onCannotAgree={onCannotAgree}
         />

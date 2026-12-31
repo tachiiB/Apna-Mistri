@@ -47,7 +47,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 3. [x] Customer: live WebSocket client; booking negotiation driven by real events
 4. [x] Customer: job events + live worker location from real events
 5. [x] Customer: support accept/chat + booking chat replies from real events
-6. [ ] Customer: urgent negotiation from real events
+6. [x] Customer: urgent negotiation from real events
 7. [ ] Customer: load bookings/support from server on login (persistence)
 8. [ ] Customer: real free slots, real map on Offers, chat photo upload, profile photo
 9. [ ] Customer: real phone dial for calls; Expo Go check + run instructions
@@ -69,3 +69,5 @@ When the backend accepts the action, only real events drive the UI — no demo t
   Tests: tsc + eslint on changed files pass.
 - Part 5: support accept + admin chat from real events; worker chat replies (part 3 routing);
   demo auto-accept/auto-reply only when server unreachable. Tests: tsc + eslint pass.
+- Part 6: urgent counteroffer creates server booking; worker agree/counter via live events;
+  confirming reuses that booking (no duplicate); demo accept only offline. Tests: tsc+eslint pass.

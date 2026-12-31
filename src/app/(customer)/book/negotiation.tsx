@@ -21,8 +21,9 @@ export default function NegotiationRoute() {
 function Negotiation({ worker, category }: { worker: Worker; category: Category }) {
   const { search, removeOffer } = useSearch();
   const { addBooking } = useCustomer();
-  const { messages, counterPkr, agreed, send, offer } = useNegotiation(worker);
   const { location, urgentWindow: slot, description } = search;
+  const { messages, counterPkr, agreed, workerOfferPkr, getServerBookingId, send, offer } =
+    useNegotiation(worker, { category, location, slot, description });
 
   const confirm = (amountPkr: number) => {
     const text = t('Agreed. I confirm the booking at {price}.', { price: formatPkr(amountPkr) });
@@ -35,6 +36,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
       slot,
       description,
       agreedPricePkr: amountPkr,
+      serverBookingId: getServerBookingId() ?? undefined,
       messages: [...messages, createMessage('customer', text)],
       search,
     });
@@ -46,6 +48,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
     <NegotiationScreen
       talk={{ worker, category, location, slot, description, messages }}
       counterPkr={counterPkr}
+      workerOfferPkr={workerOfferPkr}
       agreed={agreed}
       onBack={goBack}
       onSend={send}

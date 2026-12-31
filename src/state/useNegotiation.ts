@@ -1,19 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
+import type { Category } from '../data/categories';
 import type { ChatImage, ChatMessage } from '../data/job';
 import type { Worker } from '../data/workers';
+import { bookingsApi, setServerBookingId } from '../services/customerBackend';
+import { connectLiveEvents } from '../services/liveEvents';
+import type { TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
 import { createMessage } from './messages';
 
-/**
- * BACKEND(negotiation), demo only: the worker agrees to every counteroffer by itself after this
- * long. Replace the timer with the worker's real answer, which can also be another price.
- */
+/** Offline demo only: the worker agrees after this long when the backend is unreachable. */
 const DEMO_REPLY_MS = 2500;
 
-/** Price talk with one worker about an urgent job. It starts over when the screen opens again. */
-export function useNegotiation(worker: Worker) {
+export type NegotiationContext = {
+  category: Category;
+  location: string;
+  slot: TimeSlot;
+  description: string;
+};
+
+/**
+ * Price talk with one worker about an urgent job. The counteroffer goes to the server
+ * and the worker's real answer (agree or another price) comes back as a live event.
+ * It starts over when the screen opens again.
+ */
+export function useNegotiation(worker: Worker, context: NegotiationContext) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     createMessage(
       'worker',
@@ -24,18 +36,54 @@ export function useNegotiation(worker: Worker) {
   ]);
   const [counterPkr, setCounterPkr] = useState<number | null>(null);
   const [agreed, setAgreed] = useState(false);
+  const [workerOfferPkr, setWorkerOfferPkr] = useState(worker.offerPkr);
+  const serverBookingId = useRef<string | null>(null);
+  const demoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const add = (message: ChatMessage) => setMessages((current) => [...current, message]);
 
   useEffect(() => {
-    if (counterPkr === null) return;
-    const timer = setTimeout(() => {
-      const text = t('Agreed, {price} works for me.', { price: formatPkr(counterPkr) });
-      setMessages((current) => [...current, createMessage('worker', text)]);
-      setAgreed(true);
-    }, DEMO_REPLY_MS);
-    return () => clearTimeout(timer);
-  }, [counterPkr]);
+    const stop = connectLiveEvents((event) => {
+      if (event.actor !== 'worker' || event.type !== 'booking:update') return;
+      if (!serverBookingId.current || String(event.payload?.id ?? '') !== serverBookingId.current) return;
+      if (event.event === 'price_agreed') {
+        const amountPkr = Number(event.payload?.agreed_price_pkr);
+        if (!amountPkr) return;
+        setCounterPkr(amountPkr);
+        add(createMessage('worker', t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) })));
+        setAgreed(true);
+      } else if (event.event === 'counter_offer') {
+        const amountPkr = Number(event.payload?.worker_offer_pkr);
+        if (!amountPkr) return;
+        setWorkerOfferPkr(amountPkr);
+        setCounterPkr(null);
+        add(createMessage('worker', t('I can do it for {price}.', { price: formatPkr(amountPkr) })));
+      } else if (event.event === 'interested') {
+        const amountPkr = Number(event.payload?.worker_offer_pkr);
+        if (amountPkr) setWorkerOfferPkr(amountPkr);
+      }
+    });
+    return () => {
+      stop();
+      if (demoTimer.current) clearTimeout(demoTimer.current);
+    };
+  }, []);
+
+  const ensureServerBooking = async (): Promise<string> => {
+    if (serverBookingId.current) return serverBookingId.current;
+    const created = await bookingsApi.create(`urgent-${worker.id}`, {
+      workerId: worker.id,
+      category: context.category,
+      mode: 'urgent',
+      location: context.location,
+      slotDay: context.slot.day,
+      slotFrom: context.slot.from,
+      slotTo: context.slot.to,
+      description: context.description,
+    });
+    serverBookingId.current = created.id;
+    return created.id;
+  };
 
   return {
     messages,
@@ -43,7 +91,17 @@ export function useNegotiation(worker: Worker) {
     counterPkr,
     /** The worker accepted `counterPkr`. */
     agreed,
-    send: (text: string, image?: ChatImage) => add(createMessage('customer', text, image)),
+    /** The worker's latest price (their counteroffer replaces the opening offer). */
+    workerOfferPkr,
+    /** Server booking created for this talk, once the backend accepted it. */
+    getServerBookingId: () => serverBookingId.current,
+    send: (text: string, image?: ChatImage) => {
+      add(createMessage('customer', text, image));
+      if (serverBookingId.current) {
+        setServerBookingId(`urgent-${worker.id}`, serverBookingId.current);
+        bookingsApi.sendMessage(`urgent-${worker.id}`, text, image?.uri || '').catch(() => {});
+      }
+    },
     offer: (amountPkr: number) => {
       add(
         createMessage(
@@ -52,6 +110,20 @@ export function useNegotiation(worker: Worker) {
         ),
       );
       setCounterPkr(amountPkr);
+      ensureServerBooking()
+        .then(() => bookingsApi.counter(`urgent-${worker.id}`, amountPkr))
+        .catch(() => {
+          // Backend unreachable: keep the standalone demo behaviour.
+          demoTimer.current = setTimeout(() => {
+            add(
+              createMessage(
+                'worker',
+                t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
+              ),
+            );
+            setAgreed(true);
+          }, DEMO_REPLY_MS);
+        });
     },
   };
 }

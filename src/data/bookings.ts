@@ -52,6 +52,8 @@ export type NewBooking = {
   messages: ChatMessage[];
   /** The search it came from, so the customer can go back and choose another worker. */
   search: Search;
+  /** Set when the server already holds this booking (urgent negotiation). */
+  serverBookingId?: string;
 };
 
 export type Booking = Omit<NewBooking, 'status'> & {

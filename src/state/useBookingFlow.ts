@@ -15,7 +15,7 @@ import { newJob, type ChatImage } from '../data/job';
 import { firstName } from '../data/workers';
 import { formatSlot, hourLater, type TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
-import { bookingsApi, getLocalBookingId, isLiveBooking } from '../services/customerBackend';
+import { bookingsApi, getLocalBookingId, isLiveBooking, setServerBookingId } from '../services/customerBackend';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
 import { createMessage, nextId } from './messages';
@@ -243,6 +243,12 @@ export function useBookingFlow(
           missedReplies: 0,
           job: newJob(),
         });
+        if (booking.serverBookingId) {
+          setServerBookingId(id, booking.serverBookingId);
+          bookingsApi.acceptTime(id).catch(() => {});
+          if (booking.status === 'confirmed') onConfirmed(id);
+          return id;
+        }
         bookingsApi
           .create(id, {
             workerId: booking.worker.id,
