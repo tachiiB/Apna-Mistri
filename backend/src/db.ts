@@ -12,7 +12,10 @@ export function createDb(dbPath: string = DB_PATH): DatabaseSync {
   initSchema(db);
   migrate(db);
   // Demo seed only outside production, or when explicitly requested.
-  if (process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === '1') seedData(db);
+  // Demo seed is opt-in only, never in production (admin phase, part 13).
+  if (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1') seedData(db);
+  ensureAdminAccount(db);
+  ensureServiceCatalog(db);
   return db;
 }
 
@@ -193,6 +196,60 @@ function initSchema(db: DatabaseSync) {
       text TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','manager','support')),
+      session_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS admin_sessions (
+      id TEXT PRIMARY KEY, admin_id TEXT NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      admin_id TEXT, admin_email TEXT, action TEXT NOT NULL,
+      entity_type TEXT, entity_id TEXT, details TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS admin_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recipient_type TEXT NOT NULL CHECK(recipient_type IN ('customer','worker','admin')),
+      recipient_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','sent','failed','read')),
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS service_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE, description TEXT DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS services (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category_id INTEGER NOT NULL REFERENCES service_categories(id),
+      name TEXT NOT NULL, description TEXT DEFAULT '',
+      base_price_paisa INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS admin_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      booking_id TEXT REFERENCES bookings(id), amount_paisa INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'PKR', method TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','succeeded','failed','refunded')),
+      provider_reference TEXT DEFAULT '', created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS complaints (
+      id TEXT PRIMARY KEY, booking_id TEXT REFERENCES bookings(id),
+      customer_id TEXT REFERENCES customers(id), worker_id TEXT REFERENCES workers(id),
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','investigating','resolved','dismissed')),
+      outcome TEXT, resolution_note TEXT DEFAULT '', created_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -264,6 +321,30 @@ function migrate(db: DatabaseSync) {
       db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;');
     }
   }
+
+  // Admin phase: account/verification split, support conversation state, audit.
+  addColumnIfMissing(db, 'customers', 'status', "TEXT NOT NULL DEFAULT 'active'");
+  addColumnIfMissing(db, 'customers', 'city', "TEXT NOT NULL DEFAULT 'Lahore'");
+  addColumnIfMissing(db, 'workers', 'verification_status', "TEXT NOT NULL DEFAULT 'pending'");
+  addColumnIfMissing(db, 'workers', 'account_status', "TEXT NOT NULL DEFAULT 'active'");
+  addColumnIfMissing(db, 'workers', 'rejection_reason', "TEXT DEFAULT ''");
+  db.exec(`UPDATE workers SET verification_status = CASE WHEN status='suspended' THEN 'approved' ELSE status END,
+             account_status = CASE WHEN status='suspended' THEN 'suspended' ELSE 'active' END
+           WHERE verification_status='pending' AND status != 'pending'`);
+  addColumnIfMissing(db, 'bookings', 'cancellation_reason', "TEXT DEFAULT ''");
+  for (const t of ['support_queries','worker_support_queries']) {
+    addColumnIfMissing(db, t, 'workflow_status', "TEXT NOT NULL DEFAULT 'open'");
+    addColumnIfMissing(db, t, 'booking_id', 'TEXT');
+    addColumnIfMissing(db, t, 'updated_at', 'TEXT');
+  }
+  db.exec(`UPDATE support_queries SET workflow_status = CASE WHEN status='accepted' THEN 'waiting' ELSE 'open' END,
+             updated_at = COALESCE(updated_at, created_at)`);
+  db.exec(`UPDATE worker_support_queries SET workflow_status = CASE WHEN status='accepted' THEN 'waiting' ELSE 'open' END,
+             updated_at = COALESCE(updated_at, created_at)`);
+  addColumnIfMissing(db, 'support_messages', 'read_at', 'TEXT');
+  addColumnIfMissing(db, 'worker_support_messages', 'read_at', 'TEXT');
+  addColumnIfMissing(db, 'ratings', 'moderation_status', "TEXT NOT NULL DEFAULT 'visible'");
+  addColumnIfMissing(db, 'ratings', 'moderation_note', "TEXT DEFAULT ''");
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_idempotency
            ON bookings(customer_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
 }
@@ -317,5 +398,35 @@ function seedData(db: DatabaseSync) {
       `UPDATE workers SET email = 'worker@demo.test', password_hash = ?,
          status = 'approved', verified = 1 WHERE id = 'usman-ahmed'`,
     ).run(bcrypt.hashSync('demo1234', 10));
+  }
+}
+
+function ensureAdminAccount(db: DatabaseSync) {
+  // Admin account from env (never committed); demo admin only outside production.
+  const adminEmail = (process.env.ADMIN_EMAIL || (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1' ? 'admin@demo.test' : '')).toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1' ? 'demo1234' : '');
+  if (adminEmail && adminPassword) {
+    const existingAdmin = db.prepare('SELECT id FROM admin_users WHERE LOWER(email) = ?').get(adminEmail);
+    if (!existingAdmin) {
+      const now2 = new Date().toISOString();
+      db.prepare(`INSERT INTO admin_users (id,email,name,password_hash,role,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`)
+        .run('admin-1', adminEmail, process.env.ADMIN_NAME || 'Admin User', bcrypt.hashSync(adminPassword, 10),
+             (['admin','manager','support'].includes(process.env.ADMIN_ROLE || '') ? process.env.ADMIN_ROLE : 'admin') as string, now2, now2);
+    }
+  }
+}
+
+function ensureServiceCatalog(db: DatabaseSync) {
+  // Service catalog mirrors the real worker categories (admin-managed from here).
+  const catCount = (db.prepare('SELECT COUNT(*) AS cnt FROM service_categories').get() as { cnt: number }).cnt;
+  if (catCount === 0) {
+    let cats = db.prepare('SELECT category, ROUND(AVG(offer_pkr)) AS avg_offer FROM workers GROUP BY category').all() as Array<{category:string;avg_offer:number}>;
+    if (cats.length === 0) cats = ['Electrician','Plumber','AC Technician','Motor Mechanic','Carpenter','Painter','General Technician'].map((category) => ({ category, avg_offer: 1500 }));
+    for (const c of cats) {
+      const info = db.prepare('INSERT INTO service_categories (name,description,active,created_at) VALUES (?,?,1,?)')
+        .run(c.category, `${c.category} services in Lahore`, new Date().toISOString());
+      db.prepare('INSERT INTO services (category_id,name,description,base_price_paisa,active,created_at) VALUES (?,?,?,?,1,?)')
+        .run(info.lastInsertRowid, c.category, `Book a verified ${c.category.toLowerCase()}`, Math.round((c.avg_offer||1500)*100), new Date().toISOString());
+    }
   }
 }
