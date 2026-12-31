@@ -5,7 +5,7 @@ import type { Booking } from '../data/bookings';
 import type { AppNotification } from '../data/notifications';
 import { sampleProfile, type CustomerProfile } from '../data/profile';
 import { describeQuery, type SupportQuery } from '../data/support';
-import { profileApi } from '../services/customerBackend';
+import { profileApi, setCustomerCoords } from '../services/customerBackend';
 import { connectLiveEvents } from '../services/liveEvents';
 import { useRecords } from './hooks';
 import { nextId } from './messages';
@@ -14,7 +14,7 @@ import { useJobFlow } from './useJobFlow';
 import { useSupportFlow, type NotifySupport } from './useSupportFlow';
 
 type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' | 'applyWorkerMessage'> &
-  Omit<ReturnType<typeof useJobFlow>, 'beginJob'> &
+  Omit<ReturnType<typeof useJobFlow>, 'beginJob' | 'applyJobEvent' | 'applyWorkerLocation'> &
   ReturnType<typeof useSupportFlow> & {
     profile: CustomerProfile;
     saveProfile: (profile: CustomerProfile) => void;
@@ -49,6 +49,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .load()
       .then((p) => {
         if (p) {
+          if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
+            setCustomerCoords({ latitude: p.latitude, longitude: p.longitude });
+          }
           setProfile((prev) => ({
             ...prev,
             name: p.full_name,
@@ -98,7 +101,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   );
 
   const store = useRecords<Booking>();
-  const { beginJob, ...job } = useJobFlow(store, notify);
+  const { beginJob, applyJobEvent, applyWorkerLocation, ...job } = useJobFlow(store, notify);
   const flow = useBookingFlow(store, notify, beginJob);
 
   const supportStore = useRecords<SupportQuery>();
@@ -113,8 +116,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         if (event.actor === 'customer') return;
         if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);
         else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
+        else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);
+        else if (event.type === 'worker:location') applyWorkerLocation(event);
       }),
-    [applyWorkerEvent, applyWorkerMessage],
+    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation],
   );
 
   const targets = new Set([...store.records, ...supportStore.records].map(({ id }) => id));

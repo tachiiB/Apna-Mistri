@@ -74,13 +74,14 @@ function remainingRoute(travelled: number) {
 }
 
 /**
- * Part of the trip done so far. BACKEND(live-location): the trip is played back over
- * `DEMO_TRIP_MS`. Replace this with the position the worker's phone shares.
+ * Part of the trip done so far: from the worker's shared position when live,
+ * played back over `DEMO_TRIP_MS` only in the offline demo.
  */
-function useTripProgress({ stage, departedAt }: Job) {
+function useTripProgress({ stage, departedAt, tripProgress }: Job) {
   const moving = stage === 'departed' && departedAt !== null;
-  const now = useNow(moving ? DEMO_UPDATE_MS : null);
+  const now = useNow(moving && tripProgress === null ? DEMO_UPDATE_MS : null);
   if (!moving) return DEMO_STOP_AT;
+  if (tripProgress !== null) return tripProgress;
   return Math.min(Math.max(now - departedAt, 0) / DEMO_TRIP_MS, 1) * DEMO_STOP_AT;
 }
 

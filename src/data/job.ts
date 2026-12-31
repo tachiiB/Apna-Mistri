@@ -47,6 +47,12 @@ export type Job = {
   finishedAt: number | null;
   /** Stars from 1 to 5, or null until the customer rates the worker. */
   rating: number | null;
+  /** Latest position the worker's phone shared, or null before/without sharing. */
+  workerLocation: { latitude: number; longitude: number } | null;
+  /** Trip progress 0–1 from real shared positions, or null in the offline demo. */
+  tripProgress: number | null;
+  /** Distance to the customer when sharing started, to scale tripProgress. */
+  tripStartKm: number | null;
 };
 
 export const newJob = (): Job => ({
@@ -56,11 +62,14 @@ export const newJob = (): Job => ({
   startedAt: null,
   finishedAt: null,
   rating: null,
+  workerLocation: null,
+  tripProgress: null,
+  tripStartKm: null,
 });
 
 /** Seconds the job has taken, up to `now` while it is still running. */
 export const jobSeconds = ({ startedAt, finishedAt }: Job, now = 0) =>
   startedAt === null ? 0 : Math.max(0, Math.floor(((finishedAt ?? now) - startedAt) / 1000));
 
-/** BACKEND(live-location), demo only: the sample trip to the customer takes this long. */
+/** Offline demo only: the sample trip to the customer takes this long. Live trips use shared positions. */
 export const DEMO_TRIP_MS = 25_000;

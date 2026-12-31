@@ -32,6 +32,14 @@ export function isLiveBooking(localId: string): boolean {
   return serverBookingIds.has(localId);
 }
 
+let customerCoords: { latitude: number; longitude: number } | null = null;
+export function setCustomerCoords(coords: { latitude: number; longitude: number }) {
+  customerCoords = coords;
+}
+export function getCustomerCoords() {
+  return customerCoords;
+}
+
 export type MapPlace = { displayName: string; latitude: number; longitude: number };
 
 export const mapsApi = {
@@ -52,12 +60,12 @@ export const mapsApi = {
 };
 
 export const profileApi = {
-  async load(): Promise<{ full_name: string; phone: string; address: string } | null> {
+  async load(): Promise<{ full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string } | null> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       headers: await authHeaders(),
     });
     if (!res.ok) return null;
-    return (await res.json()) as { full_name: string; phone: string; address: string };
+    return (await res.json()) as { full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string };
   },
 
   async save(fullName: string, address: string) {

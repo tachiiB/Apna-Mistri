@@ -45,7 +45,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 1. [x] Audit, progress log, codebase import to `zain-integration`
 2. [x] Backend: complete worker/admin event contract (counter-offer, time proposal/answer, actor-tagged WS events) + tests
 3. [x] Customer: live WebSocket client; booking negotiation driven by real events
-4. [ ] Customer: job events + live worker location from real events
+4. [x] Customer: job events + live worker location from real events
 5. [ ] Customer: support accept/chat + booking chat replies from real events
 6. [ ] Customer: urgent negotiation from real events
 7. [ ] Customer: load bookings/support from server on login (persistence)
@@ -64,3 +64,6 @@ When the backend accepts the action, only real events drive the UI — no demo t
   worker events (interested/declined/counter/price/time/accept/refuse), customer
   accept-offer/refuse-time/propose-time/missed reported to server; demo timers only offline.
   Tests: frontend tsc + eslint on changed files, backend suite pass.
+- Part 4: job departed/arrived/request-start/completion from real events; worker:location
+  moves map marker by haversine distance covered; demo trip playback only offline.
+  Tests: tsc + eslint on changed files pass.
