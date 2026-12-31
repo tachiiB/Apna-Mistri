@@ -16,13 +16,15 @@ import { firstName } from '../data/workers';
 import { formatSlot, hourLater, type TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
 import { bookingsApi, getLocalBookingId, isLiveBooking, setServerBookingId } from '../services/customerBackend';
+import { isDemoMode } from '../services/demoMode';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
 import { createMessage, nextId } from './messages';
 
 /**
- * Demo fallback timings, used only when the backend cannot be reached. Once the server
- * accepts a booking, the worker's real events (WebSocket) drive every step below.
+ * Demo timings, used ONLY in explicit demo mode (EXPO_PUBLIC_DEMO_MODE=1) for a
+ * booking the server never accepted. Otherwise real worker events drive every
+ * step and failed creates are retried; there are no fake replies.
  */
 const DEMO_ANSWER_MS = 6000;
 const DEMO_PRICE_REPLY_MS = 2500;
@@ -101,7 +103,7 @@ export function useBookingFlow(
           t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
         ),
       });
-      if (!isLiveBooking(id)) {
+      if (isDemoMode() && !isLiveBooking(id)) {
         later(() => {
           const booking = read(id);
           if (!booking) return;
@@ -197,7 +199,7 @@ export function useBookingFlow(
               : t('{name} can ask you again.', { name }),
         });
         if (isLiveBooking(id)) bookingsApi.reportMissedTime(id).catch(() => {});
-        else later(() => workerSendsTime(id, refused), DEMO_TIME_REPLY_MS);
+        else if (isDemoMode()) later(() => workerSendsTime(id, refused), DEMO_TIME_REPLY_MS);
       }, NEW_TIME_LIMIT_MS);
     };
 
@@ -249,26 +251,35 @@ export function useBookingFlow(
           if (booking.status === 'confirmed') onConfirmed(id);
           return id;
         }
-        bookingsApi
-          .create(id, {
-            workerId: booking.worker.id,
-            category: booking.category,
-            mode: booking.type,
-            location: booking.location,
-            slotDay: booking.slot.day,
-            slotFrom: booking.slot.from,
-            slotTo: booking.slot.to,
-            description: booking.description,
-          })
-          .then(() => {
-            // Server accepted it: real worker events drive this booking from here.
-            if (booking.status === 'confirmed') onConfirmed(id);
-          })
-          .catch(() => {
-            // Backend unreachable: keep the standalone demo behaviour.
-            if (booking.status === 'confirmed') onConfirmed(id);
-            else later(() => workerAnswersRequest(id), DEMO_ANSWER_MS);
-          });
+        const createOnServer = (attempt: number) => {
+          bookingsApi
+            .create(id, {
+              workerId: booking.worker.id,
+              category: booking.category,
+              mode: booking.type,
+              location: booking.location,
+              slotDay: booking.slot.day,
+              slotFrom: booking.slot.from,
+              slotTo: booking.slot.to,
+              description: booking.description,
+            })
+            .then(() => {
+              // Server accepted it: real worker events drive this booking from here.
+              if (booking.status === 'confirmed') onConfirmed(id);
+            })
+            .catch(() => {
+              if (isDemoMode()) {
+                // Explicit demo mode only: standalone simulated behaviour.
+                if (booking.status === 'confirmed') onConfirmed(id);
+                else later(() => workerAnswersRequest(id), DEMO_ANSWER_MS);
+              } else if (attempt < 5) {
+                // No fake replies: retry the real create (idempotency key
+                // makes a retry after a lost response safe).
+                later(() => createOnServer(attempt + 1), Math.min(2000 * attempt, 15000));
+              }
+            });
+        };
+        createOnServer(1);
         return id;
       },
       /** Takes a request that did not work out off the list. */
@@ -295,7 +306,7 @@ export function useBookingFlow(
           ),
         });
         bookingsApi.counter(id, amountPkr).catch(() => {});
-        if (!isLiveBooking(id)) later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
+        if (isDemoMode() && !isLiveBooking(id)) later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
       },
       endNegotiation: (id: string) => {
         if (read(id)?.status !== 'negotiating') return;
@@ -346,7 +357,7 @@ export function useBookingFlow(
           ),
         });
         if (isLiveBooking(id)) bookingsApi.proposeTime(id, slot).catch(() => {});
-        else later(() => workerAnswersTime(id, hold), DEMO_TIME_REPLY_MS);
+        else if (isDemoMode()) later(() => workerAnswersTime(id, hold), DEMO_TIME_REPLY_MS);
       },
       /** Sends the message to the worker through the server (kept locally if offline). */
       sendMessage: (id: string, text: string, image?: ChatImage) => {

@@ -6,14 +6,16 @@ import { DEMO_TRIP_MS, jobSeconds, type ChatMessage, type Job } from '../data/jo
 import { firstName } from '../data/workers';
 import { formatClock, formatDuration } from '../utils/format';
 import { bookingsApi, getCustomerCoords, getLocalBookingId, isLiveBooking } from '../services/customerBackend';
+import { isDemoMode } from '../services/demoMode';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
 import { createMessage } from './messages';
 import type { Notify } from './useBookingFlow';
 
 /**
- * Offline demo timings only. Once the server accepted the booking, the worker's real
- * job events and shared location (WebSocket) drive every step.
+ * Demo timings only in explicit demo mode (EXPO_PUBLIC_DEMO_MODE=1) for a booking
+ * the server never accepted. Otherwise the worker's real job events and shared
+ * location (WebSocket) drive every step; nothing is simulated.
  */
 const DEMO_DEPART_MS = 8000;
 const DEMO_START_REQUEST_MS = 3000;
@@ -52,7 +54,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
         title: t('{name} is on the way', { name: firstName(booking.worker) }),
         text: t('You can follow them on the map.'),
       });
-      if (!isLiveBooking(id)) later(() => workerArrives(id), DEMO_TRIP_MS);
+      if (isDemoMode() && !isLiveBooking(id)) later(() => workerArrives(id), DEMO_TRIP_MS);
     };
 
     const workerArrives = (id: string) => {
@@ -64,7 +66,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
         title: t('{name} has arrived', { name: firstName(booking.worker) }),
         text: t('They will ask you to start the job.'),
       });
-      if (!isLiveBooking(id)) later(() => workerAsksToStart(id), DEMO_START_REQUEST_MS);
+      if (isDemoMode() && !isLiveBooking(id)) later(() => workerAsksToStart(id), DEMO_START_REQUEST_MS);
     };
 
     const workerAsksToStart = (id: string) => {
@@ -96,7 +98,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
     return {
       /** Call this once a booking is confirmed. */
       beginJob: (id: string) => {
-        if (!isLiveBooking(id)) later(() => workerDeparts(id), DEMO_DEPART_MS);
+        if (isDemoMode() && !isLiveBooking(id)) later(() => workerDeparts(id), DEMO_DEPART_MS);
       },
       /** The worker may start, and the timer runs. */
       confirmStart: (id: string) => {
@@ -108,7 +110,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
           { stage: 'inProgress', startRequested: false, startedAt: now },
           createMessage('system', t('Job started ▪ {time}', { time: formatClock(now) })),
         );
-        if (!isLiveBooking(id)) later(() => workerFinishes(id), DEMO_WORK_MS);
+        if (isDemoMode() && !isLiveBooking(id)) later(() => workerFinishes(id), DEMO_WORK_MS);
       },
       /** "Not yet": the worker waits and can ask again. No new time is agreed here. */
       refuseStart: (id: string) => {
@@ -118,7 +120,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
           { startRequested: false },
           createMessage('customer', t('Not yet, please wait a little.')),
         );
-        if (!isLiveBooking(id)) later(() => workerAsksToStart(id), DEMO_ASK_AGAIN_MS);
+        if (isDemoMode() && !isLiveBooking(id)) later(() => workerAsksToStart(id), DEMO_ASK_AGAIN_MS);
       },
       /** Completes the job and closes its chat. */
       confirmCompletion: (id: string) => {

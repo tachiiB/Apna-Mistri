@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Linking } from 'react-native';
 
+import { isDemoMode } from '../services/demoMode';
+
 /** `ringing` is an incoming call that has not been answered; `calling` is one we make. */
 export type CallStatus = 'ringing' | 'calling' | 'connecting' | 'connected';
 
 /**
  * Real call: with the worker's number, the phone's own dialer makes the call
- * (`tel:`), which works in Expo Go. Without a number (offline demo) the screen
- * plays the old connecting sequence. In-app VoIP needs the worker app + a
- * WebRTC service; mute/speaker then pass to that service.
+ * (`tel:`), which works in Expo Go. The connecting sequence is simulated only
+ * in explicit demo mode (EXPO_PUBLIC_DEMO_MODE=1); otherwise a call with no
+ * number simply stays unconnected instead of faking an answer. In-app VoIP
+ * needs the worker app + a WebRTC service; mute/speaker then pass to it.
  */
 const DEMO_ANSWER_MS = 3000;
 const DEMO_CONNECT_MS = 1200;
@@ -35,6 +38,12 @@ export function useCall(incoming = false, phone?: string) {
   useEffect(() => {
     // Rings until it is answered or declined.
     if (status === 'ringing') return;
+    if (!isDemoMode() && status !== 'connected') {
+      // Handed to the phone dialer: show the call screen timer. No number and
+      // no demo mode: stay in 'calling' rather than inventing an answer.
+      if (phone) setStatus('connected');
+      return;
+    }
     if (status === 'connected') {
       const startedAt = Date.now();
       const timer = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 500);

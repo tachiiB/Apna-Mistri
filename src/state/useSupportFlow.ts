@@ -4,14 +4,16 @@ import { t } from '../i18n';
 import type { ChatImage } from '../data/job';
 import type { SupportQuery, SupportQueryDraft } from '../data/support';
 import { getLocalSupportId, registerSupportReference, supportApi } from '../services/customerBackend';
+import { isDemoMode } from '../services/demoMode';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
 import { createMessage, nextId } from './messages';
 import type { NewNotification } from './useBookingFlow';
 
 /**
- * Offline demo timings only. When the server accepts the query, Admin's real
- * accept/message events (WebSocket) drive the chat.
+ * Demo timings only in explicit demo mode (EXPO_PUBLIC_DEMO_MODE=1). Otherwise
+ * Admin's real accept/message events (WebSocket) drive the chat and a failed
+ * submit is retried; Admin never auto-accepts or auto-replies.
  */
 const DEMO_SEND_MS = 900;
 const DEMO_ACCEPT_MS = 15_000;
@@ -69,19 +71,26 @@ export function useSupportFlow({ read, add, patch }: Records<SupportQuery>, noti
           submittedAt: Date.now(),
           messages: [],
         });
-        supportApi
-          .submitQuery(category, details.trim())
-          .then((res) => {
-            registerSupportReference(id, res.id);
-            patch(id, { status: 'submitted', referenceId: res.id });
-            // No demo auto-accept: Admin accepts for real, or the query stays submitted.
-          })
-          .catch(() => {
-            later(() => {
-              patch(id, { status: 'submitted', referenceId: demoReferenceId() });
-              later(() => adminAccepts(id), DEMO_ACCEPT_MS);
-            }, DEMO_SEND_MS);
-          });
+        const submit = (attempt: number) => {
+          supportApi
+            .submitQuery(category, details.trim())
+            .then((res) => {
+              registerSupportReference(id, res.id);
+              patch(id, { status: 'submitted', referenceId: res.id });
+              // No auto-accept: Admin accepts for real, or the query stays submitted.
+            })
+            .catch(() => {
+              if (isDemoMode()) {
+                later(() => {
+                  patch(id, { status: 'submitted', referenceId: demoReferenceId() });
+                  later(() => adminAccepts(id), DEMO_ACCEPT_MS);
+                }, DEMO_SEND_MS);
+              } else if (attempt < 5) {
+                later(() => submit(attempt + 1), Math.min(2000 * attempt, 15000));
+              }
+            });
+        };
+        submit(1);
         return id;
       },
       sendSupportMessage: (id: string, text: string, image?: ChatImage) => {
@@ -93,8 +102,8 @@ export function useSupportFlow({ read, add, patch }: Records<SupportQuery>, noti
         if (query.referenceId) {
           supportApi.sendMessage(query.referenceId, text).catch(() => {});
         }
-        // Offline demo only: the demo admin answers once. Live replies arrive as events.
-        if (isFirst && !live) later(() => adminAnswers(id), DEMO_ADMIN_REPLY_MS);
+        // Demo mode only: the demo admin answers once. Live replies arrive as events.
+        if (isDemoMode() && isFirst && !live) later(() => adminAnswers(id), DEMO_ADMIN_REPLY_MS);
       },
       /** Admin accepted the query on the server: open its chat with the same greeting. */
       applySupportAccepted: (serverEvent: ServerEvent) => {

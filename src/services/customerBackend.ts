@@ -95,7 +95,8 @@ export const bookingsApi = {
   ) {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings`, {
       method: 'POST',
-      headers: await authHeaders(),
+      // Same local booking retried = same key, so the server never duplicates it.
+      headers: { ...(await authHeaders()), 'Idempotency-Key': `customer-${localId}` },
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`Create booking failed (${res.status})`);
@@ -140,10 +141,9 @@ export const bookingsApi = {
 
   async reportMissedTime(localId: string) {
     const id = getServerBookingId(localId);
-    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
+    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/missed-time`, {
       method: 'POST',
       headers: await authHeaders(),
-      body: JSON.stringify({ missed: true }),
     });
   },
 

@@ -6,11 +6,12 @@ import type { ChatImage, ChatMessage } from '../data/job';
 import type { Worker } from '../data/workers';
 import { bookingsApi, setServerBookingId } from '../services/customerBackend';
 import { connectLiveEvents } from '../services/liveEvents';
+import { isDemoMode } from '../services/demoMode';
 import type { TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
 import { createMessage } from './messages';
 
-/** Offline demo only: the worker agrees after this long when the backend is unreachable. */
+/** Demo mode only (EXPO_PUBLIC_DEMO_MODE=1): the worker agrees after this long. */
 const DEMO_REPLY_MS = 2500;
 
 export type NegotiationContext = {
@@ -110,20 +111,27 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
         ),
       );
       setCounterPkr(amountPkr);
-      ensureServerBooking()
-        .then(() => bookingsApi.counter(`urgent-${worker.id}`, amountPkr))
-        .catch(() => {
-          // Backend unreachable: keep the standalone demo behaviour.
-          demoTimer.current = setTimeout(() => {
-            add(
-              createMessage(
-                'worker',
-                t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
-              ),
-            );
-            setAgreed(true);
-          }, DEMO_REPLY_MS);
-        });
+      const sendOffer = (attempt: number) => {
+        ensureServerBooking()
+          .then(() => bookingsApi.counter(`urgent-${worker.id}`, amountPkr))
+          .catch(() => {
+            if (isDemoMode()) {
+              demoTimer.current = setTimeout(() => {
+                add(
+                  createMessage(
+                    'worker',
+                    t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
+                  ),
+                );
+                setAgreed(true);
+              }, DEMO_REPLY_MS);
+            } else if (attempt < 5) {
+              // No fake agreement: retry sending the real offer.
+              demoTimer.current = setTimeout(() => sendOffer(attempt + 1), Math.min(2000 * attempt, 15000));
+            }
+          });
+      };
+      sendOffer(1);
     },
   };
 }

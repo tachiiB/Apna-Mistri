@@ -7,6 +7,7 @@ import { t } from '../../i18n';
 import { DEMO_TRIP_MS, stageIndex, type Job } from '../../data/job';
 import { firstName, type Worker } from '../../data/workers';
 import { useNow } from '../../state/hooks';
+import { isDemoMode } from '../../services/demoMode';
 import { colors, createStyles, radii, scale } from '../../theme';
 import { AppText } from '../AppText';
 import { MdIcon } from '../MdIcon';
@@ -74,14 +75,17 @@ function remainingRoute(travelled: number) {
 }
 
 /**
- * Part of the trip done so far: from the worker's shared position when live,
- * played back over `DEMO_TRIP_MS` only in the offline demo.
+ * Part of the trip done so far: from the worker's shared position when live.
+ * Playback over `DEMO_TRIP_MS` happens only in explicit demo mode
+ * (EXPO_PUBLIC_DEMO_MODE=1); otherwise the marker waits for real locations.
  */
 function useTripProgress({ stage, departedAt, tripProgress }: Job) {
   const moving = stage === 'departed' && departedAt !== null;
-  const now = useNow(moving && tripProgress === null ? DEMO_UPDATE_MS : null);
+  const demo = isDemoMode();
+  const now = useNow(moving && tripProgress === null && demo ? DEMO_UPDATE_MS : null);
   if (!moving) return DEMO_STOP_AT;
   if (tripProgress !== null) return tripProgress;
+  if (!demo) return 0;
   return Math.min(Math.max(now - departedAt, 0) / DEMO_TRIP_MS, 1) * DEMO_STOP_AT;
 }
 
