@@ -1,0 +1,4 @@
+node_modules/
+dist/
+apna_mistri.db
+*.log

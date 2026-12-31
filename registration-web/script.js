@@ -1,0 +1,202 @@
+'use strict';
+
+const form = document.getElementById('form');
+const done = document.getElementById('done');
+const summary = document.getElementById('summary');
+const field = (id) => document.getElementById(id);
+
+/**
+ * BACKEND(registration-portal): send `data` to the server here. It is a FormData with every
+ * field of the form. Until then nothing leaves this page.
+ */
+async function submitRegistration(data) {
+  const payload = {
+    fullName: String(data.get('fullName') || ''),
+    phone: String(data.get('phone') || '').replace(/\s+/g, ''),
+    address: String(data.get('address') || ''),
+    email: String(data.get('email') || ''),
+    password: String(data.get('password') || ''),
+  };
+  const photoFile = data.get('profilePhoto');
+  if (photoFile && photoFile instanceof File && photoFile.size > 0) {
+    payload.profilePhoto = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read photo'));
+      reader.readAsDataURL(photoFile);
+    });
+  }
+  const apiHost = window.location.hostname || '127.0.0.1';
+  const res = await fetch(`http://${apiHost}:3000/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Registration failed');
+  }
+}
+
+/* ---------- typing help ---------- */
+
+const digits = (text) => text.replace(/\D/g, '');
+
+/** 03001234567 and +92 300 1234567 become 0300 1234567. */
+function formatPhone(text) {
+  const number = digits(text)
+    .replace(/^(0092|92)/, '0')
+    .slice(0, 11);
+  return number.length > 4 ? `${number.slice(0, 4)} ${number.slice(4)}` : number;
+}
+
+field('phone').addEventListener('input', ({ target }) => {
+  // Digits before the cursor, so editing in the middle does not move it to the end.
+  const before = digits(target.value.slice(0, target.selectionStart)).length;
+  target.value = formatPhone(target.value);
+  let position = 0;
+  for (let seen = 0; seen < before && position < target.value.length; position += 1) {
+    if (/\d/.test(target.value[position])) seen += 1;
+  }
+  target.setSelectionRange(position, position);
+});
+
+document.querySelector('[data-show]').addEventListener('click', ({ target }) => {
+  const input = field('password');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  target.textContent = t(show ? 'Hide' : 'Show');
+  target.setAttribute('aria-label', t(show ? 'Hide password' : 'Show password'));
+});
+
+/* ---------- photo ---------- */
+
+document.querySelectorAll('[data-upload]').forEach((box) => {
+  const input = box.querySelector('input');
+  const view = box.querySelector('.avatar-view');
+  const action = box.querySelector('[data-action]');
+  const empty = view.innerHTML;
+  let url = null;
+  input.addEventListener('change', () => {
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+    const file = input.files[0];
+    if (file && file.type.startsWith('image/')) {
+      url = URL.createObjectURL(file);
+      const image = new Image();
+      image.src = url;
+      image.alt = '';
+      view.replaceChildren(image);
+    } else {
+      view.innerHTML = empty;
+    }
+    action.textContent = t(url ? 'Change photo' : 'Add photo');
+  });
+});
+
+/* ---------- checks ---------- */
+
+/** Rules on top of "required". Each returns what is wrong, or nothing. */
+const RULES = {
+  phone: (value) => !/^03\d{9}$/.test(digits(value)) && 'Enter a mobile number like 0300 1234567',
+  email: (value) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && 'Enter a valid email address',
+  password: (value) => value.length < 8 && 'This password is too short',
+};
+
+function problemOf(input) {
+  // The photo is optional, but when there is one it has to be an image.
+  if (input.type === 'file') {
+    const file = input.files[0];
+    return file && !file.type.startsWith('image/') ? 'Choose an image' : '';
+  }
+  // A password may contain spaces, so it is the only value that is not trimmed.
+  const value = input.id === 'password' ? input.value : input.value.trim();
+  if (!value) return 'This field is required';
+  return RULES[input.id]?.(value) || '';
+}
+
+/** Shows what is wrong with a field, or clears it. Returns whether the field is right. */
+function check(input) {
+  const problem = problemOf(input);
+  const holder = input.closest('.field, .photo-row');
+  let error = holder.querySelector('.error');
+  if (!error) {
+    error = document.createElement('p');
+    error.className = 'error';
+    error.id = `${input.id}Error`;
+    holder.append(error);
+  }
+  error.textContent = t(problem);
+  error.hidden = !problem;
+
+  const described = [problem && error.id, holder.querySelector('.hint')?.id].filter(Boolean);
+  if (described.length > 0) input.setAttribute('aria-describedby', described.join(' '));
+  else input.removeAttribute('aria-describedby');
+  input.setAttribute('aria-invalid', String(Boolean(problem)));
+  input
+    .closest('[data-upload]')
+    ?.querySelector('.avatar-view')
+    .classList.toggle('invalid', Boolean(problem));
+  return !problem;
+}
+
+const inputs = [...form.querySelectorAll('input')];
+const isMarked = (input) => input.getAttribute('aria-invalid') === 'true';
+
+/** The line above the button, with how many fields are still wrong. */
+function showSummary(count) {
+  if (count === 0) summary.textContent = '';
+  else if (count === 1) summary.textContent = t('Please check 1 field above.');
+  else summary.textContent = t('Please check {count} fields above.').replace('{count}', count);
+}
+document.addEventListener('languagechange', () => {
+  if (summary.textContent) showSummary(inputs.filter(isMarked).length);
+});
+
+inputs.forEach((input) => {
+  // Complain only after the customer has left a filled field, and stop as soon as it is right.
+  input.addEventListener('change', () => {
+    if (input.value || input.type === 'file') check(input);
+    if (summary.textContent) showSummary(inputs.filter(isMarked).length);
+  });
+  input.addEventListener('input', () => {
+    if (isMarked(input) && !problemOf(input)) check(input);
+    if (summary.textContent) showSummary(inputs.filter(isMarked).length);
+  });
+});
+
+/* ---------- submit ---------- */
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const wrong = inputs.filter((input) => !check(input));
+  showSummary(wrong.length);
+  if (wrong.length > 0) {
+    wrong[0].focus({ preventScroll: true });
+    wrong[0].closest('.field, .photo-row').scrollIntoView({ block: 'center' });
+    return;
+  }
+  try {
+    await submitRegistration(new FormData(form));
+  } catch (error) {
+    summary.textContent = error.message || 'Registration failed. Please try again.';
+    return;
+  }
+  form.hidden = true;
+  done.hidden = false;
+  window.scrollTo(0, 0);
+  done.focus({ preventScroll: true });
+});
+
+/* ---------- back to the app ---------- */
+
+/**
+ * The installed app opens with `amcustomer://`. Expo Go needs its own address, which the app
+ * adds to the link. It is only used when it points to the computer that serves this page.
+ */
+const returnTo = new URLSearchParams(location.search).get('returnTo');
+if (returnTo && URL.canParse(returnTo)) {
+  const { protocol } = new URL(returnTo);
+  const host = returnTo.match(/^exp:\/\/([^/:]+)/)?.[1];
+  if (protocol === 'exp:' && host === location.hostname) field('backToApp').href = returnTo;
+}

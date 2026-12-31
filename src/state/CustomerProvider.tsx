@@ -1,0 +1,178 @@
+import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react';
+
+import { t } from '../i18n';
+import type { Booking } from '../data/bookings';
+import type { AppNotification } from '../data/notifications';
+import { sampleProfile, type CustomerProfile } from '../data/profile';
+import { describeQuery, type SupportQuery } from '../data/support';
+import { profileApi, setCustomerCoords } from '../services/customerBackend';
+import { connectLiveEvents } from '../services/liveEvents';
+import { loadCustomerData } from '../services/loadCustomerData';
+import { useRecords } from './hooks';
+import { nextId } from './messages';
+import { useBookingFlow, type NewNotification, type Notify } from './useBookingFlow';
+import { useJobFlow } from './useJobFlow';
+import { useSupportFlow, type NotifySupport } from './useSupportFlow';
+
+type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' | 'applyWorkerMessage'> &
+  Omit<ReturnType<typeof useJobFlow>, 'beginJob' | 'applyJobEvent' | 'applyWorkerLocation'> &
+  Omit<ReturnType<typeof useSupportFlow>, 'applySupportAccepted' | 'applyAdminMessage'> & {
+    profile: CustomerProfile;
+    saveProfile: (profile: CustomerProfile) => void;
+    /** Newest first. */
+    bookings: Booking[];
+    /** Newest first. */
+    supportQueries: SupportQuery[];
+    /** What the workers and Admin Support did, newest first. A removed booking takes its notifications with it. */
+    notifications: AppNotification[];
+    unreadCount: number;
+    /** Marks everything about one booking or support query as read. */
+    markTargetRead: (targetId: string) => void;
+    markAllRead: () => void;
+    /** The notification shown as a banner, until it is read or the banner is gone. */
+    alert: AppNotification | null;
+    dismissAlert: () => void;
+  };
+
+const CustomerContext = createContext<CustomerState | null>(null);
+
+/**
+ * The customer's profile, bookings, support queries and notifications.
+ * Bookings/support load from the server on start, so a restart loses nothing.
+ */
+export function CustomerProvider({ children }: { children: ReactNode }) {
+  const [received, setReceived] = useState<AppNotification[]>([]);
+  const [profile, setProfile] = useState(sampleProfile);
+  const [alertId, setAlertId] = useState<string | null>(null);
+
+  useEffect(() => {
+    profileApi
+      .load()
+      .then((p) => {
+        if (p) {
+          if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
+            setCustomerCoords({ latitude: p.latitude, longitude: p.longitude });
+          }
+          setProfile((prev) => ({
+            ...prev,
+            name: p.full_name,
+            phone: p.phone,
+            address: p.address,
+            photoUri: p.profile_photo || null,
+          }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const saveProfile = useCallback((next: CustomerProfile) => {
+    setProfile(next);
+    profileApi.save(next.name, next.address).catch(() => {});
+  }, []);
+
+  const add = useCallback(
+    (item: NewNotification & Pick<AppNotification, 'targetId' | 'bookingType' | 'about'>) => {
+      const added = { ...item, id: nextId('notification'), sentAt: Date.now(), unread: true };
+      setReceived((items) => [added, ...items]);
+      // BACKEND(push-alerts): the banner only works while the app is open.
+      setAlertId(added.id);
+    },
+    [],
+  );
+  const notify: Notify = useCallback(
+    ({ id, type, worker, category }, item) =>
+      add({ ...item, targetId: id, bookingType: type, about: `${worker.name} · ${t(category)}` }),
+    [add],
+  );
+  const notifySupport: NotifySupport = useCallback(
+    (query, item) =>
+      add({ ...item, targetId: query.id, bookingType: null, about: describeQuery(query) }),
+    [add],
+  );
+  const dismissAlert = useCallback(() => setAlertId(null), []);
+  const markTargetRead = useCallback(
+    (targetId: string) =>
+      setReceived((items) =>
+        items.map((item) => (item.targetId === targetId ? { ...item, unread: false } : item)),
+      ),
+    [],
+  );
+  const markAllRead = useCallback(
+    () => setReceived((items) => items.map((item) => ({ ...item, unread: false }))),
+    [],
+  );
+
+  const store = useRecords<Booking>();
+  const { beginJob, applyJobEvent, applyWorkerLocation, ...job } = useJobFlow(store, notify);
+  const flow = useBookingFlow(store, notify, beginJob);
+
+  const supportStore = useRecords<SupportQuery>();
+  const { applySupportAccepted, applyAdminMessage, ...support } = useSupportFlow(supportStore, notifySupport);
+
+  // Saved bookings/support from the server (newest first from the API).
+  const addBookingRecord = store.add;
+  const addSupportRecord = supportStore.add;
+  const readBookingRecord = store.read;
+  const readSupportRecord = supportStore.read;
+  useEffect(() => {
+    loadCustomerData()
+      .then(({ bookings, supportQueries }) => {
+        [...bookings].reverse().forEach((b) => {
+          if (!readBookingRecord(b.id)) addBookingRecord(b);
+        });
+        [...supportQueries].reverse().forEach((q) => {
+          if (!readSupportRecord(q.id)) addSupportRecord(q);
+        });
+      })
+      .catch(() => {});
+  }, [addBookingRecord, addSupportRecord, readBookingRecord, readSupportRecord]);
+
+  // Real worker/admin events from the server. Our own actions echo back with
+  // actor 'customer' and are ignored: the UI already applied them.
+  const { applyWorkerEvent, applyWorkerMessage } = flow;
+  useEffect(
+    () =>
+      connectLiveEvents((event) => {
+        if (event.actor === 'customer') return;
+        if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);
+        else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
+        else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);
+        else if (event.type === 'worker:location') applyWorkerLocation(event);
+        else if (event.type === 'support:accepted') applySupportAccepted(event);
+        else if (event.type === 'support:message' && event.actor === 'admin') applyAdminMessage(event);
+      }),
+    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation, applySupportAccepted, applyAdminMessage],
+  );
+
+  const targets = new Set([...store.records, ...supportStore.records].map(({ id }) => id));
+  const notifications = received.filter(({ targetId }) => targets.has(targetId));
+  const unread = notifications.filter((item) => item.unread);
+
+  return (
+    <CustomerContext
+      value={{
+        bookings: store.records,
+        ...flow,
+        ...job,
+        profile,
+        saveProfile,
+        supportQueries: supportStore.records,
+        ...support,
+        notifications,
+        unreadCount: unread.length,
+        markTargetRead,
+        markAllRead,
+        alert: unread.find(({ id }) => id === alertId) ?? null,
+        dismissAlert,
+      }}
+    >
+      {children}
+    </CustomerContext>
+  );
+}
+
+export function useCustomer() {
+  const state = use(CustomerContext);
+  if (!state) throw new Error('useCustomer needs a CustomerProvider');
+  return state;
+}
