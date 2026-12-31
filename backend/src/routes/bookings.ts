@@ -110,6 +110,19 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
     res.json(updated);
   });
 
+  // Customer accepts the worker's price; the worker sends a time next
+  router.post('/:id/accept-offer', (req: AuthedRequest, res) => {
+    const bk = db.prepare('SELECT id FROM bookings WHERE id = ? AND customer_id = ?').get(String(req.params.id), req.customerId!);
+    if (!bk) { res.status(404).json({ error: 'Booking not found' }); return; }
+    db.prepare(
+      `UPDATE bookings SET status = 'timePending',
+           agreed_price_pkr = COALESCE(worker_offer_pkr, customer_offer_pkr) WHERE id = ?`,
+    ).run(String(req.params.id));
+    const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id));
+    hub.pushToUser(req.customerId!, { type: 'booking:update', payload: updated, actor: 'customer', event: 'accept_offer' });
+    res.json(updated);
+  });
+
   // Customer proposes another time within 2-min limit (BACKEND(time-reply), BACKEND(time-limit))
   router.post('/:id/propose-time', (req: AuthedRequest, res) => {
     const { day, from, to, missed } = req.body as { day?: string; from?: string; to?: string; missed?: boolean };

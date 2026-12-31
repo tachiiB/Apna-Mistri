@@ -44,7 +44,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 ## Parts
 1. [x] Audit, progress log, codebase import to `zain-integration`
 2. [x] Backend: complete worker/admin event contract (counter-offer, time proposal/answer, actor-tagged WS events) + tests
-3. [ ] Customer: live WebSocket client; booking negotiation driven by real events
+3. [x] Customer: live WebSocket client; booking negotiation driven by real events
 4. [ ] Customer: job events + live worker location from real events
 5. [ ] Customer: support accept/chat + booking chat replies from real events
 6. [ ] Customer: urgent negotiation from real events
@@ -60,3 +60,7 @@ When the backend accepts the action, only real events drive the UI — no demo t
 - Part 2: worker events counter_offer/send_time/accept_time/refuse_time, customer refuse-time,
   actor-tagged WS events, start_requested/not_yet_count/worker location columns.
   Tests: typecheck + step1 + step2 + new test_integration (26 WS events) pass.
+- Part 3: liveEvents WS client (JWT subject, reconnect), booking negotiation from real
+  worker events (interested/declined/counter/price/time/accept/refuse), customer
+  accept-offer/refuse-time/propose-time/missed reported to server; demo timers only offline.
+  Tests: frontend tsc + eslint on changed files, backend suite pass.

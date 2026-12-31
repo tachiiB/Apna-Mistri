@@ -6,13 +6,14 @@ import type { AppNotification } from '../data/notifications';
 import { sampleProfile, type CustomerProfile } from '../data/profile';
 import { describeQuery, type SupportQuery } from '../data/support';
 import { profileApi } from '../services/customerBackend';
+import { connectLiveEvents } from '../services/liveEvents';
 import { useRecords } from './hooks';
 import { nextId } from './messages';
 import { useBookingFlow, type NewNotification, type Notify } from './useBookingFlow';
 import { useJobFlow } from './useJobFlow';
 import { useSupportFlow, type NotifySupport } from './useSupportFlow';
 
-type CustomerState = ReturnType<typeof useBookingFlow> &
+type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' | 'applyWorkerMessage'> &
   Omit<ReturnType<typeof useJobFlow>, 'beginJob'> &
   ReturnType<typeof useSupportFlow> & {
     profile: CustomerProfile;
@@ -102,6 +103,19 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const supportStore = useRecords<SupportQuery>();
   const support = useSupportFlow(supportStore, notifySupport);
+
+  // Real worker/admin events from the server. Our own actions echo back with
+  // actor 'customer' and are ignored: the UI already applied them.
+  const { applyWorkerEvent, applyWorkerMessage } = flow;
+  useEffect(
+    () =>
+      connectLiveEvents((event) => {
+        if (event.actor === 'customer') return;
+        if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);
+        else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
+      }),
+    [applyWorkerEvent, applyWorkerMessage],
+  );
 
   const targets = new Set([...store.records, ...supportStore.records].map(({ id }) => id));
   const notifications = received.filter(({ targetId }) => targets.has(targetId));

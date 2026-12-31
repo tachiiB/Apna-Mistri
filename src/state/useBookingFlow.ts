@@ -15,13 +15,14 @@ import { newJob, type ChatImage } from '../data/job';
 import { firstName } from '../data/workers';
 import { formatSlot, hourLater, type TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
-import { bookingsApi } from '../services/customerBackend';
+import { bookingsApi, getLocalBookingId, isLiveBooking } from '../services/customerBackend';
+import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
 import { createMessage, nextId } from './messages';
 
 /**
- * BACKEND(worker-reply, price-reply, time-reply), demo only: the worker answers by itself after
- * this long. Replace the `later` calls below with the real worker events.
+ * Demo fallback timings, used only when the backend cannot be reached. Once the server
+ * accepts a booking, the worker's real events (WebSocket) drive every step below.
  */
 const DEMO_ANSWER_MS = 6000;
 const DEMO_PRICE_REPLY_MS = 2500;
@@ -100,12 +101,14 @@ export function useBookingFlow(
           t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
         ),
       });
-      later(() => {
-        const booking = read(id);
-        if (!booking) return;
-        const moves = demoReplies[booking.worker.id]?.movesTime;
-        workerSendsTime(id, moves ? hourLater(booking.slot) : booking.slot);
-      }, DEMO_SEND_TIME_MS);
+      if (!isLiveBooking(id)) {
+        later(() => {
+          const booking = read(id);
+          if (!booking) return;
+          const moves = demoReplies[booking.worker.id]?.movesTime;
+          workerSendsTime(id, moves ? hourLater(booking.slot) : booking.slot);
+        }, DEMO_SEND_TIME_MS);
+      }
     };
 
     const workerAnswersOffer = (id: string, offer: Booking['offer']) => {
@@ -193,7 +196,8 @@ export function useBookingFlow(
               ? t('{name} can ask once more. The next miss ends this request.', { name })
               : t('{name} can ask you again.', { name }),
         });
-        later(() => workerSendsTime(id, refused), DEMO_TIME_REPLY_MS);
+        if (isLiveBooking(id)) bookingsApi.reportMissedTime(id).catch(() => {});
+        else later(() => workerSendsTime(id, refused), DEMO_TIME_REPLY_MS);
       }, NEW_TIME_LIMIT_MS);
     };
 
@@ -250,9 +254,15 @@ export function useBookingFlow(
             slotTo: booking.slot.to,
             description: booking.description,
           })
-          .catch(() => {});
-        if (booking.status === 'confirmed') onConfirmed(id);
-        else later(() => workerAnswersRequest(id), DEMO_ANSWER_MS);
+          .then(() => {
+            // Server accepted it: real worker events drive this booking from here.
+            if (booking.status === 'confirmed') onConfirmed(id);
+          })
+          .catch(() => {
+            // Backend unreachable: keep the standalone demo behaviour.
+            if (booking.status === 'confirmed') onConfirmed(id);
+            else later(() => workerAnswersRequest(id), DEMO_ANSWER_MS);
+          });
         return id;
       },
       /** Takes a request that did not work out off the list. */
@@ -263,6 +273,7 @@ export function useBookingFlow(
       acceptOffer: (id: string) => {
         const booking = read(id);
         if (booking?.status !== 'negotiating' || booking.offer?.from !== 'worker') return;
+        if (isLiveBooking(id)) bookingsApi.acceptOffer(id).catch(() => {});
         agree(id, booking.offer.amountPkr, 'customer');
       },
       sendOffer: (id: string, amountPkr: number) => {
@@ -278,9 +289,8 @@ export function useBookingFlow(
           ),
         });
         bookingsApi.counter(id, amountPkr).catch(() => {});
-        later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
+        if (!isLiveBooking(id)) later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
       },
-      // BACKEND(request-ended): tell the worker that the customer stopped.
       endNegotiation: (id: string) => {
         if (read(id)?.status !== 'negotiating') return;
         bookingsApi.endNegotiation(id).catch(() => {});
@@ -312,6 +322,7 @@ export function useBookingFlow(
           notYetCount: booking.notYetCount + 1,
           messages: say(id, 'customer', t('Not yet, that time doesn’t work for me.')),
         });
+        if (isLiveBooking(id)) bookingsApi.refuseTime(id).catch(() => {});
         waitForNewTime(id, booking.proposal, 1);
       },
       proposeTime: (id: string, slot: TimeSlot) => {
@@ -328,14 +339,139 @@ export function useBookingFlow(
             t('Could you do {slot} instead?', { slot: formatSlot(slot) }),
           ),
         });
-        later(() => workerAnswersTime(id, hold), DEMO_TIME_REPLY_MS);
+        if (isLiveBooking(id)) bookingsApi.proposeTime(id, slot).catch(() => {});
+        else later(() => workerAnswersTime(id, hold), DEMO_TIME_REPLY_MS);
       },
-      /** BACKEND(messages): send this to the worker. */
+      /** Sends the message to the worker through the server (kept locally if offline). */
       sendMessage: (id: string, text: string, image?: ChatImage) => {
         // The chat closes with the job.
         if (read(id)?.job.stage === 'completed') return;
         bookingsApi.sendMessage(id, text, image?.uri || '').catch(() => {});
         patch(id, { messages: say(id, 'customer', text, image) });
+      },
+      /** A real worker action from the server, applied with the same rules/messages as the demo. */
+      applyWorkerEvent: (serverEvent: ServerEvent) => {
+        const row = serverEvent.payload ?? {};
+        const id = getLocalBookingId(String(row.id ?? ''));
+        if (!id) return;
+        const booking = read(id);
+        if (!booking) return;
+        const name = firstName(booking.worker);
+        const slotOf = (day: unknown, from: unknown, to: unknown): TimeSlot | null =>
+          day && from && to ? { day: String(day), from: String(from), to: String(to) } : null;
+
+        switch (serverEvent.event) {
+          case 'interested': {
+            if (booking.status !== 'waiting') return;
+            const amountPkr = Number(row.worker_offer_pkr ?? booking.worker.offerPkr);
+            const price = formatPkr(amountPkr);
+            patch(id, {
+              status: 'negotiating',
+              offer: { from: 'worker', amountPkr },
+              messages: [
+                createMessage('customer', booking.description),
+                createMessage('worker', t('Assalam o Alaikum! I can do the work. My offer is {price}.', { price })),
+              ],
+            });
+            notify(booking, {
+              icon: 'message-text',
+              title: t('{name} wants to do the job', { name }),
+              text: t('Their offer is {price}. Agree on the price in the chat.', { price }),
+            });
+            return;
+          }
+          case 'declined': {
+            if (booking.status !== 'waiting') return;
+            patch(id, { status: 'declined' });
+            notify(booking, {
+              icon: 'close-circle',
+              title: t('{name} declined your request', { name }),
+              text: t('Your search is saved. You can choose another worker.'),
+            });
+            return;
+          }
+          case 'counter_offer': {
+            if (booking.status !== 'negotiating') return;
+            const amountPkr = Number(row.worker_offer_pkr);
+            if (!amountPkr) return;
+            patch(id, {
+              offer: { from: 'worker', amountPkr },
+              messages: say(id, 'worker', lowerOffer(amountPkr)),
+            });
+            notify(booking, {
+              icon: 'cash-multiple',
+              title: t('{name} sent a new price', { name }),
+              text: t('{price} (you offered {price2})', {
+                price: formatPkr(amountPkr),
+                price2: formatPkr(booking.offer?.amountPkr ?? amountPkr),
+              }),
+            });
+            return;
+          }
+          case 'price_agreed': {
+            const amountPkr = Number(row.agreed_price_pkr ?? booking.offer?.amountPkr);
+            if (!amountPkr || booking.status === 'timePending' || booking.status === 'confirmed') return;
+            agree(id, amountPkr, 'worker');
+            notify(booking, {
+              icon: 'check-circle-outline',
+              title: t('Price agreed: {price}', { price: formatPkr(amountPkr) }),
+              text: t('{name} sends you a time to approve next.', { name }),
+            });
+            const proposal = slotOf(row.proposed_day, row.proposed_from, row.proposed_to);
+            if (proposal) workerSendsTime(id, proposal);
+            return;
+          }
+          case 'send_time': {
+            const proposal = slotOf(row.proposed_day, row.proposed_from, row.proposed_to);
+            if (proposal) workerSendsTime(id, proposal);
+            return;
+          }
+          case 'refuse_time': {
+            if (booking.hold?.status !== 'proposed') return;
+            patch(id, { messages: say(id, 'worker', t('I’m not free then. Please suggest another time.')) });
+            notify(booking, {
+              icon: 'calendar-clock',
+              title: t('{name} isn’t free at that time', { name }),
+              text: t('Propose another time before the countdown ends.'),
+            });
+            waitForNewTime(id, booking.slot, booking.hold.attempt + 1);
+            return;
+          }
+          case 'accept_time': {
+            if (booking.status === 'confirmed') return;
+            const when = formatSlot(booking.slot);
+            patch(id, {
+              status: 'confirmed',
+              hold: null,
+              messages: say(id, 'worker', t('{when} works for me. See you then.', { when })),
+            });
+            notify(booking, { icon: 'check-decagram', title: t('Booking confirmed'), text: when });
+            onConfirmed(id);
+            return;
+          }
+          default:
+            return;
+        }
+      },
+      /** A real chat message from the worker. */
+      applyWorkerMessage: (serverEvent: ServerEvent) => {
+        const row = serverEvent.payload ?? {};
+        const id = getLocalBookingId(String(row.booking_id ?? ''));
+        if (!id || !read(id)) return;
+        const booking = read(id)!;
+        const text = String(row.text ?? '');
+        const photoUrl = String(row.photo_url ?? '');
+        patch(id, {
+          messages: [
+            ...booking.messages,
+            createMessage('worker', text, photoUrl ? { uri: photoUrl, width: 800, height: 600 } : undefined),
+          ],
+        });
+        notify(booking, {
+          icon: 'message-text',
+          title: t('New message from {name}', { name: firstName(booking.worker) }),
+          text: text || t('Photo'),
+        });
       },
     };
   }, [add, later, notify, onConfirmed, patch, read, remove]);

@@ -21,6 +21,17 @@ export function getServerBookingId(localId: string): string {
   return serverBookingIds.get(localId) ?? localId;
 }
 
+/** Local ID for a server booking ID, once the server has accepted the booking. */
+export function getLocalBookingId(serverId: string): string | null {
+  for (const [localId, id] of serverBookingIds) if (id === serverId) return localId;
+  return null;
+}
+
+/** True once the server accepted this booking: real events drive it, demo timers must not. */
+export function isLiveBooking(localId: string): boolean {
+  return serverBookingIds.has(localId);
+}
+
 export type MapPlace = { displayName: string; latitude: number; longitude: number };
 
 export const mapsApi = {
@@ -91,6 +102,40 @@ export const bookingsApi = {
       method: 'POST',
       headers: await authHeaders(),
       body: JSON.stringify({ pricePkr }),
+    });
+  },
+
+  async acceptOffer(localId: string) {
+    const id = getServerBookingId(localId);
+    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-offer`, {
+      method: 'POST',
+      headers: await authHeaders(),
+    });
+  },
+
+  async refuseTime(localId: string) {
+    const id = getServerBookingId(localId);
+    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-time`, {
+      method: 'POST',
+      headers: await authHeaders(),
+    });
+  },
+
+  async proposeTime(localId: string, slot: { day: string; from: string; to: string }) {
+    const id = getServerBookingId(localId);
+    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify(slot),
+    });
+  },
+
+  async reportMissedTime(localId: string) {
+    const id = getServerBookingId(localId);
+    await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ missed: true }),
     });
   },
 
