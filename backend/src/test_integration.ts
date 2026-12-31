@@ -39,22 +39,32 @@ async function run() {
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.accessToken}` };
     const post = (url: string, body?: unknown) =>
       fetch(`${base}${url}`, { method: 'POST', headers, body: body ? JSON.stringify(body) : undefined });
+    // Worker actions come from the worker's own account now.
+    const workerLogin = await fetch(`${base}/api/worker/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'worker@demo.test', password: 'demo1234' }),
+    });
+    const { session: workerSession } = (await workerLogin.json()) as { session: { accessToken: string } };
+    const workerHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${workerSession.accessToken}` };
+    const workerPost = (url: string, body?: unknown) =>
+      fetch(`${base}${url}`, { method: 'POST', headers: workerHeaders, body: body ? JSON.stringify(body) : undefined });
+    const workerEvent = (bookingId: string, body: unknown) => workerPost(`/api/worker/bookings/${bookingId}/event`, body);
 
     const bk = (await (await post('/api/bookings', {
-      workerId: 'tariq-mahmood', category: 'Plumber', mode: 'scheduled',
+      workerId: 'usman-ahmed', category: 'Plumber', mode: 'scheduled',
       location: 'Gulberg III, Lahore', slotDay: 'Saturday, Dec 19', slotFrom: '4:00 PM', slotTo: '5:00 PM',
       description: 'Sink pipe leaking',
     })).json()) as { id: string; status: string };
     assert.strictEqual(bk.status, 'waiting');
 
     // Worker: interested -> customer counter -> worker counter-offer -> customer counter -> worker agrees + sends time
-    await post(`/api/bookings/${bk.id}/worker-event`, { event: 'interested', pricePkr: 2200 });
+    await workerEvent(bk.id, { event: 'interested', pricePkr: 2200 });
     await post(`/api/bookings/${bk.id}/counter`, { pricePkr: 1800 });
-    const counter = (await (await post(`/api/bookings/${bk.id}/worker-event`, { event: 'counter_offer', pricePkr: 2000 })).json()) as { worker_offer_pkr: number; status: string };
+    const counter = (await (await workerEvent(bk.id, { event: 'counter_offer', pricePkr: 2000 })).json()) as { worker_offer_pkr: number; status: string };
     assert.strictEqual(counter.worker_offer_pkr, 2000);
     assert.strictEqual(counter.status, 'negotiating');
     await post(`/api/bookings/${bk.id}/counter`, { pricePkr: 1900 });
-    const agreed = (await (await post(`/api/bookings/${bk.id}/worker-event`, {
+    const agreed = (await (await workerEvent(bk.id, {
       event: 'price_agreed', pricePkr: 1900, day: 'Saturday, Dec 19', from: '5:00 PM', to: '6:00 PM',
     })).json()) as { status: string; agreed_price_pkr: number; proposed_from: string };
     assert.strictEqual(agreed.status, 'timePending');
@@ -66,36 +76,36 @@ async function run() {
     assert.strictEqual(refused.not_yet_count, 1);
     assert.ok(refused.deadline_at > Date.now());
     await post(`/api/bookings/${bk.id}/propose-time`, { day: 'Saturday, Dec 19', from: '6:00 PM', to: '7:00 PM' });
-    await post(`/api/bookings/${bk.id}/worker-event`, { event: 'refuse_time' });
+    await workerEvent(bk.id, { event: 'refuse_time' });
     await post(`/api/bookings/${bk.id}/propose-time`, { day: 'Saturday, Dec 19', from: '7:00 PM', to: '8:00 PM' });
-    const confirmed = (await (await post(`/api/bookings/${bk.id}/worker-event`, { event: 'accept_time' })).json()) as { status: string; slot_from: string };
+    const confirmed = (await (await workerEvent(bk.id, { event: 'accept_time' })).json()) as { status: string; slot_from: string };
     assert.strictEqual(confirmed.status, 'confirmed');
     assert.strictEqual(confirmed.slot_from, '7:00 PM');
 
     // Job: departed + live location + arrived + request_start + customer confirm + completion
-    await post(`/api/bookings/${bk.id}/worker-event`, { event: 'departed' });
-    await post(`/api/bookings/${bk.id}/worker-event`, { event: 'location', latitude: 31.52, longitude: 74.35 });
-    await post(`/api/bookings/${bk.id}/worker-event`, { event: 'arrived' });
-    const startReq = (await (await post(`/api/bookings/${bk.id}/worker-event`, { event: 'request_start' })).json()) as { start_requested: number };
+    await workerEvent(bk.id, { event: 'departed' });
+    await workerEvent(bk.id, { event: 'location', latitude: 31.52, longitude: 74.35 });
+    await workerEvent(bk.id, { event: 'arrived' });
+    const startReq = (await (await workerEvent(bk.id, { event: 'request_start' })).json()) as { start_requested: number };
     assert.strictEqual(startReq.start_requested, 1);
     await post(`/api/bookings/${bk.id}/confirm-start`);
-    await post(`/api/bookings/${bk.id}/worker-event`, { event: 'request_completion' });
+    await workerEvent(bk.id, { event: 'request_completion' });
     await post(`/api/bookings/${bk.id}/confirm-complete`);
 
-    // Worker chat reply + admin support accept/reply
-    await post(`/api/bookings/${bk.id}/messages`, { sender: 'worker', text: 'Shukriya, kaam ho gaya.' });
+    // Worker chat reply from the worker account; Admin accept/reply cannot be faked by a customer
+    await workerPost(`/api/worker/bookings/${bk.id}/messages`, { sender: 'worker', text: 'Shukriya, kaam ho gaya.' });
     const sup = (await (await post('/api/support', { category: 'Other', details: 'Test' })).json()) as { id: string };
-    await post(`/api/support/${sup.id}/accept`);
-    await post(`/api/support/${sup.id}/messages`, { sender: 'admin', text: 'Hello from Admin.' });
+    const acceptTry = await post(`/api/support/${sup.id}/accept`);
+    assert.strictEqual(acceptTry.status, 403);
+    const adminTry = await post(`/api/support/${sup.id}/messages`, { sender: 'admin', text: 'Hello from Admin.' });
+    assert.strictEqual(adminTry.status, 403);
 
     await waitFor((e) => e.type === 'booking:update' && e.actor === 'worker' && e.event === 'counter_offer', 'worker counter_offer');
     await waitFor((e) => e.type === 'booking:update' && e.actor === 'worker' && e.event === 'accept_time', 'worker accept_time');
     await waitFor((e) => e.type === 'job:event' && e.actor === 'worker' && e.event === 'departed', 'job departed');
     await waitFor((e) => e.type === 'worker:location' && e.actor === 'worker', 'worker location');
     await waitFor((e) => e.type === 'chat:message' && e.actor === 'worker', 'worker chat');
-    await waitFor((e) => e.type === 'support:accepted' && e.actor === 'admin', 'support accepted');
-    await waitFor((e) => e.type === 'support:message' && e.actor === 'admin', 'admin chat');
-    console.log(`ALL INTEGRATION BACKEND TESTS PASSED! (${events.length} WS events, worker/admin actions reached customer)`);
+    console.log(`ALL INTEGRATION BACKEND TESTS PASSED! (${events.length} WS events, worker actions reached customer)`);
   } finally {
     ws.close();
     server.close();

@@ -41,25 +41,31 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
     res.status(201).json(created);
   });
 
-  // Admin accepts query -> opens chat (BACKEND(support-accept))
-  router.post('/:id/accept', (req: AuthedRequest, res) => {
-    db.prepare(`UPDATE support_queries SET status = 'accepted' WHERE id = ? AND customer_id = ?`).run(
-      String(req.params.id),
-      req.customerId!,
-    );
-    const updated = db.prepare('SELECT * FROM support_queries WHERE id = ?').get(String(req.params.id));
-    hub.pushToUser(req.customerId!, { type: 'support:accepted', payload: updated, actor: 'admin', event: 'accepted' });
-    res.json(updated);
+  // Admin accepts query -> opens chat. That is an Admin action and arrives with
+  // the admin phase; a customer token must not be able to fake it.
+  router.post('/:id/accept', (_req: AuthedRequest, res) => {
+    res.status(403).json({ error: 'Only Admin can accept a support query.' });
   });
 
   // Support chat messages (BACKEND(support-chat))
   router.get('/:id/messages', (req: AuthedRequest, res) => {
+    const q = db
+      .prepare('SELECT id FROM support_queries WHERE id = ? AND customer_id = ?')
+      .get(String(req.params.id), req.customerId!);
+    if (!q) {
+      res.status(404).json({ error: 'Support query not found' });
+      return;
+    }
     const rows = db.prepare('SELECT * FROM support_messages WHERE query_id = ? ORDER BY id ASC').all(String(req.params.id));
     res.json(rows);
   });
 
   router.post('/:id/messages', (req: AuthedRequest, res) => {
-    const { sender, text } = req.body as { sender?: 'customer' | 'admin'; text?: string };
+    const { sender, text } = req.body as { sender?: string; text?: string };
+    if (sender && sender !== 'customer') {
+      res.status(403).json({ error: 'Customers can only send messages as themselves.' });
+      return;
+    }
     const q = db
       .prepare('SELECT status FROM support_queries WHERE id = ? AND customer_id = ?')
       .get(String(req.params.id), req.customerId!) as { status: string } | undefined;
@@ -73,10 +79,10 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
     }
     const cur = db
       .prepare('INSERT INTO support_messages (query_id, sender, text, created_at) VALUES (?, ?, ?, ?)')
-      .run(String(req.params.id), sender || 'customer', text.trim(), new Date().toISOString());
+      .run(String(req.params.id), 'customer', text.trim(), new Date().toISOString());
 
     const msg = db.prepare('SELECT * FROM support_messages WHERE id = ?').get(cur.lastInsertRowid);
-    hub.pushToUser(req.customerId!, { type: 'support:message', payload: msg, actor: sender || 'customer' });
+    hub.pushToCustomer(req.customerId!, { type: 'support:message', payload: msg, actor: 'customer' });
     res.status(201).json(msg);
   });
 

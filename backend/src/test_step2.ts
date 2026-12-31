@@ -21,6 +21,16 @@ async function runStep2Tests() {
   });
   const { session } = (await loginRes.json()) as { session: { accessToken: string } };
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.accessToken}` };
+  // Demo worker (Usman Ahmed) signs in with his own account for worker actions.
+  const workerLogin = await fetch(`${base}/api/worker/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: 'worker@demo.test', password: 'demo1234' }),
+  });
+  const workerData = (await workerLogin.json()) as { session: { accessToken: string }; worker: { id: string } };
+  assert.strictEqual(workerData.worker.id, 'usman-ahmed');
+  const workerHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${workerData.session.accessToken}` };
+  const workerEvent = (bookingId: string, body: unknown) =>
+    fetch(`${base}/api/worker/bookings/${bookingId}/event`, { method: 'POST', headers: workerHeaders, body: JSON.stringify(body) });
 
   const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?token=${session.accessToken}`);
   const wsEvents: Array<{ type: string }> = [];
@@ -54,31 +64,23 @@ async function runStep2Tests() {
     assert.strictEqual(bk.status, 'waiting');
 
     // 3. Negotiation: interested -> counter -> price_agreed -> accept-time -> confirmed
-    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ event: 'interested', pricePkr: 2400 }),
-    });
+    await workerEvent(bk.id, { event: 'interested', pricePkr: 2400 });
     await fetch(`${base}/api/bookings/${bk.id}/counter`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ pricePkr: 2000 }),
     });
-    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ event: 'price_agreed', pricePkr: 2200 }),
-    });
+    await workerEvent(bk.id, { event: 'price_agreed', pricePkr: 2200 });
     const confRes = await fetch(`${base}/api/bookings/${bk.id}/accept-time`, { method: 'POST', headers });
     const conf = (await confRes.json()) as { status: string; agreed_price_pkr: number };
     assert.strictEqual(conf.status, 'confirmed');
     assert.strictEqual(conf.agreed_price_pkr, 2200);
 
     // 4. Job Lifecycle -> confirm-start -> confirm-complete -> rate 5 stars
-    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, { method: 'POST', headers, body: JSON.stringify({ event: 'departed' }) });
-    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, { method: 'POST', headers, body: JSON.stringify({ event: 'arrived' }) });
+    await workerEvent(bk.id, { event: 'departed' });
+    await workerEvent(bk.id, { event: 'arrived' });
     await fetch(`${base}/api/bookings/${bk.id}/confirm-start`, { method: 'POST', headers });
-    await fetch(`${base}/api/bookings/${bk.id}/worker-event`, { method: 'POST', headers, body: JSON.stringify({ event: 'request_completion' }) });
+    await workerEvent(bk.id, { event: 'request_completion' });
     await fetch(`${base}/api/bookings/${bk.id}/confirm-complete`, { method: 'POST', headers });
 
     const rateRes = await fetch(`${base}/api/bookings/${bk.id}/rate`, {
@@ -104,7 +106,7 @@ async function runStep2Tests() {
     });
     assert.strictEqual(msgRes.status, 201);
 
-    // 6. Support query + duplicate category refused + admin accept + chat
+    // 6. Support query + duplicate category refused; Admin accept is not a customer action
     const sup1 = await fetch(`${base}/api/support`, {
       method: 'POST',
       headers,
@@ -120,13 +122,14 @@ async function runStep2Tests() {
     });
     assert.strictEqual(supDup.status, 409);
 
-    await fetch(`${base}/api/support/${supData.id}/accept`, { method: 'POST', headers });
+    const acceptTry = await fetch(`${base}/api/support/${supData.id}/accept`, { method: 'POST', headers });
+    assert.strictEqual(acceptTry.status, 403);
     const supMsg = await fetch(`${base}/api/support/${supData.id}/messages`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ sender: 'customer', text: 'Please check booking' }),
     });
-    assert.strictEqual(supMsg.status, 201);
+    assert.strictEqual(supMsg.status, 400); // chat opens only after Admin accepts (admin phase)
 
     assert.ok(wsEvents.some((e) => e.type === 'booking:update'), 'WebSocket booking:update event missing');
     assert.ok(wsEvents.some((e) => e.type === 'chat:message'), 'WebSocket chat:message event missing');

@@ -8,6 +8,7 @@ import { createWorkersRouter } from './routes/workers.js';
 import { createMapsRouter } from './routes/maps.js';
 import { createBookingsRouter } from './routes/bookings.js';
 import { createSupportRouter } from './routes/support.js';
+import { createWorkerRouter } from './routes/worker.js';
 import { estimateFairPrice, getModelMeta, trainPriceModel } from './priceModel.js';
 import { WsHub, identityFromUpgrade } from './ws.js';
 import { assertJwtConfig } from './authCore.js';
@@ -21,17 +22,24 @@ export function buildServer(dbPath?: string) {
   app.use(express.json({ limit: '3mb' }));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({
-    server,
-    path: '/ws',
-    // Reject unauthenticated handshakes: identity is the JWT subject + role.
-    verifyClient: ({ req }, done) => {
-      if (identityFromUpgrade(req)) done(true);
-      else done(false, 401, 'Unauthorized');
-    },
-  });
+  // Authenticated sockets: /ws (customer + worker) and /me/live (worker alias).
+  // Identity is the JWT subject + role; unauthenticated handshakes get 401.
+  const wss = new WebSocketServer({ noServer: true });
   const hub = new WsHub();
   hub.attach(wss);
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname !== '/ws' && pathname !== '/me/live') {
+      socket.destroy();
+      return;
+    }
+    if (!identityFromUpgrade(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true, service: 'apna-mistri-backend' });
@@ -58,6 +66,7 @@ export function buildServer(dbPath?: string) {
   app.use('/api/maps', createMapsRouter());
   app.use('/api/bookings', createBookingsRouter(db, hub));
   app.use('/api/support', createSupportRouter(db, hub));
+  app.use('/api/worker', createWorkerRouter(db, hub));
 
   return { app, server, wss, db, hub };
 }

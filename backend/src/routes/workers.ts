@@ -52,7 +52,7 @@ export function createWorkersRouter(db: DatabaseSync): Router {
       .prepare(
         `SELECT id, name, area, latitude, longitude, rating, jobs, years_experience, offer_pkr, phone
          FROM workers
-         WHERE category = ? AND verified = 1 AND available = 1`,
+         WHERE category = ? AND verified = 1 AND status = 'approved' AND available = 1`,
       )
       .all(category) as Array<{
       id: string;
@@ -103,7 +103,7 @@ export function createWorkersRouter(db: DatabaseSync): Router {
     const workerId = req.params.id;
     const day = String(req.query.day || formatDay(new Date()));
 
-    const allSlots = [
+    let allSlots = [
       { from: '9:00 AM', to: '10:00 AM' },
       { from: '10:00 AM', to: '11:00 AM' },
       { from: '11:00 AM', to: '12:00 PM' },
@@ -112,6 +112,31 @@ export function createWorkersRouter(db: DatabaseSync): Router {
       { from: '5:00 PM', to: '6:00 PM' },
       { from: '7:00 PM', to: '8:00 PM' },
     ];
+    // Worker's own weekly schedule wins when saved: off day = no slots,
+    // otherwise hourly slots inside their working hours.
+    const weekday = day.split(',')[0].trim();
+    const schedule = db
+      .prepare('SELECT working, from_time, to_time FROM worker_availability WHERE worker_id = ? AND weekday = ?')
+      .get(workerId, weekday) as { working: number; from_time: string; to_time: string } | undefined;
+    if (schedule) {
+      if (schedule.working !== 1) {
+        res.json([]);
+        return;
+      }
+      const parseHour = (t: string) => {
+        const m = t.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+        if (!m) return null;
+        let h = Number(m[1]) % 12;
+        if ((m[3] || '').toUpperCase() === 'PM') h += 12;
+        return h;
+      };
+      const fmt = (h: number) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 || h === 24 ? 'AM' : 'PM'}`;
+      const start = parseHour(schedule.from_time);
+      const end = parseHour(schedule.to_time);
+      if (start !== null && end !== null && end > start) {
+        allSlots = Array.from({ length: end - start }, (_, i) => ({ from: fmt(start + i), to: fmt(start + i + 1) }));
+      }
+    }
 
     const taken = db
       .prepare(

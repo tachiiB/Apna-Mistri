@@ -51,13 +51,42 @@ function initSchema(db: DatabaseSync) {
       offer_pkr INTEGER NOT NULL DEFAULT 1500,
       verified INTEGER NOT NULL DEFAULT 1,
       available INTEGER NOT NULL DEFAULT 1,
-      phone TEXT NOT NULL
+      phone TEXT NOT NULL,
+      email TEXT,
+      password_hash TEXT,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('approved', 'pending', 'rejected', 'suspended')),
+      availability TEXT NOT NULL DEFAULT 'available'
+        CHECK(availability IN ('available', 'busy', 'offline')),
+      working_hours TEXT NOT NULL DEFAULT '9:00 AM - 8:00 PM',
+      earnings_goal_pkr INTEGER NOT NULL DEFAULT 0,
+      profile_photo TEXT DEFAULT '',
+      bio TEXT DEFAULT '',
+      skills TEXT DEFAULT '',
+      created_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS worker_availability (
+      worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+      weekday TEXT NOT NULL,
+      working INTEGER NOT NULL DEFAULT 1,
+      from_time TEXT NOT NULL DEFAULT '9:00 AM',
+      to_time TEXT NOT NULL DEFAULT '8:00 PM',
+      PRIMARY KEY (worker_id, weekday)
+    );
+
+    CREATE TABLE IF NOT EXISTS worker_refresh_tokens (
+      token TEXT PRIMARY KEY,
+      worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS bookings (
       id TEXT PRIMARY KEY,
       customer_id TEXT NOT NULL REFERENCES customers(id),
-      worker_id TEXT NOT NULL REFERENCES workers(id),
+      worker_id TEXT REFERENCES workers(id), -- NULL while an open urgent booking is unclaimed
+      preferred_worker_id TEXT REFERENCES workers(id),
       category TEXT NOT NULL,
       mode TEXT NOT NULL CHECK(mode IN ('urgent', 'scheduled')),
       location TEXT NOT NULL,
@@ -77,7 +106,36 @@ function initSchema(db: DatabaseSync) {
       proposed_to TEXT,
       missed_replies INTEGER NOT NULL DEFAULT 0,
       deadline_at INTEGER,
+      start_requested INTEGER NOT NULL DEFAULT 0,
+      not_yet_count INTEGER NOT NULL DEFAULT 0,
+      worker_latitude REAL,
+      worker_longitude REAL,
+      claimed_at INTEGER,
+      fair_estimate_pkr INTEGER,
+      last_offer_from TEXT,
+      proposed_by TEXT,
+      departed_at INTEGER,
+      started_at_ms INTEGER,
+      completed_at_ms INTEGER,
+      completed_at TEXT,
+      earnings_credited INTEGER NOT NULL DEFAULT 0,
+      idempotency_key TEXT,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS urgent_notifications (
+      booking_id TEXT NOT NULL REFERENCES bookings(id),
+      worker_id TEXT NOT NULL REFERENCES workers(id),
+      distance_km REAL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (booking_id, worker_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS booking_declines (
+      booking_id TEXT NOT NULL REFERENCES bookings(id),
+      worker_id TEXT NOT NULL REFERENCES workers(id),
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (booking_id, worker_id)
     );
 
     CREATE TABLE IF NOT EXISTS ratings (
@@ -116,15 +174,95 @@ function initSchema(db: DatabaseSync) {
       text TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS worker_support_queries (
+      id TEXT PRIMARY KEY,
+      worker_id TEXT NOT NULL REFERENCES workers(id),
+      category TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'accepted')),
+      created_at TEXT NOT NULL,
+      UNIQUE(worker_id, category)
+    );
+
+    CREATE TABLE IF NOT EXISTS worker_support_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      query_id TEXT NOT NULL REFERENCES worker_support_queries(id),
+      sender TEXT NOT NULL CHECK(sender IN ('worker', 'admin')),
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 }
 
+function tableColumns(db: DatabaseSync, table: string) {
+  return db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; notnull: number }>;
+}
+
+function addColumnIfMissing(db: DatabaseSync, table: string, column: string, ddl: string) {
+  if (!tableColumns(db, table).some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  }
+}
+
 function migrate(db: DatabaseSync) {
-  const cols = (db.prepare('PRAGMA table_info(bookings)').all() as Array<{ name: string }>).map((c) => c.name);
-  if (!cols.includes('start_requested')) db.exec('ALTER TABLE bookings ADD COLUMN start_requested INTEGER NOT NULL DEFAULT 0');
-  if (!cols.includes('not_yet_count')) db.exec('ALTER TABLE bookings ADD COLUMN not_yet_count INTEGER NOT NULL DEFAULT 0');
-  if (!cols.includes('worker_latitude')) db.exec('ALTER TABLE bookings ADD COLUMN worker_latitude REAL');
-  if (!cols.includes('worker_longitude')) db.exec('ALTER TABLE bookings ADD COLUMN worker_longitude REAL');
+  // Worker accounts (phase 2): login + approval status + availability/goal.
+  addColumnIfMissing(db, 'workers', 'email', 'TEXT');
+  addColumnIfMissing(db, 'workers', 'password_hash', 'TEXT');
+  addColumnIfMissing(db, 'workers', 'status', "TEXT NOT NULL DEFAULT 'pending'");
+  addColumnIfMissing(db, 'workers', 'availability', "TEXT NOT NULL DEFAULT 'available'");
+  addColumnIfMissing(db, 'workers', 'working_hours', "TEXT NOT NULL DEFAULT '9:00 AM - 8:00 PM'");
+  addColumnIfMissing(db, 'workers', 'earnings_goal_pkr', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'workers', 'profile_photo', "TEXT DEFAULT ''");
+  addColumnIfMissing(db, 'workers', 'bio', "TEXT DEFAULT ''");
+  addColumnIfMissing(db, 'workers', 'created_at', 'TEXT');
+  addColumnIfMissing(db, 'workers', 'skills', "TEXT DEFAULT ''");
+  // Seeded verified workers are approved; unverified stay pending. Only backfill
+  // rows that still carry the column default and were never given an account.
+  db.exec(`UPDATE workers SET status = 'approved' WHERE verified = 1 AND status = 'pending' AND email IS NULL`);
+  db.exec(`UPDATE workers SET availability = CASE WHEN available = 1 THEN 'available' ELSE 'offline' END
+           WHERE email IS NULL`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_workers_email
+           ON workers(LOWER(email)) WHERE email IS NOT NULL`);
+
+  addColumnIfMissing(db, 'bookings', 'start_requested', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'bookings', 'not_yet_count', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'bookings', 'worker_latitude', 'REAL');
+  addColumnIfMissing(db, 'bookings', 'worker_longitude', 'REAL');
+  addColumnIfMissing(db, 'bookings', 'preferred_worker_id', 'TEXT REFERENCES workers(id)');
+  addColumnIfMissing(db, 'bookings', 'claimed_at', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'completed_at', 'TEXT');
+  addColumnIfMissing(db, 'bookings', 'earnings_credited', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'bookings', 'idempotency_key', 'TEXT');
+  addColumnIfMissing(db, 'bookings', 'fair_estimate_pkr', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'last_offer_from', 'TEXT');
+  addColumnIfMissing(db, 'bookings', 'proposed_by', 'TEXT');
+  addColumnIfMissing(db, 'bookings', 'departed_at', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'started_at_ms', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'completed_at_ms', 'INTEGER');
+  // Jobs completed before earnings existed count once, from their completion.
+  db.exec(`UPDATE bookings SET earnings_credited = 1, completed_at = COALESCE(completed_at, created_at)
+           WHERE job_stage = 'completed' AND earnings_credited = 0`);
+
+  // Open urgent bookings are unassigned until a worker claims them, so
+  // bookings.worker_id must be nullable. Rebuild older tables that forbid NULL.
+  const workerCol = tableColumns(db, 'bookings').find((c) => c.name === 'worker_id');
+  if (workerCol?.notnull === 1) {
+    const cols = tableColumns(db, 'bookings').map((c) => c.name).join(', ');
+    db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;');
+    try {
+      db.exec(`ALTER TABLE bookings RENAME TO bookings_old_worker_notnull`);
+      initSchema(db); // recreates bookings (nullable worker_id) + any missing tables
+      const newCols = new Set(tableColumns(db, 'bookings').map((c) => c.name));
+      const shared = cols.split(', ').filter((c) => newCols.has(c)).join(', ');
+      db.exec(`INSERT INTO bookings (${shared}) SELECT ${shared} FROM bookings_old_worker_notnull`);
+      db.exec('DROP TABLE bookings_old_worker_notnull');
+    } finally {
+      db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;');
+    }
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_idempotency
+           ON bookings(customer_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
 }
 
 function seedData(db: DatabaseSync) {
@@ -158,11 +296,23 @@ function seedData(db: DatabaseSync) {
     ];
 
     const stmt = db.prepare(`
-      INSERT INTO workers (id, name, category, area, latitude, longitude, rating, jobs, years_experience, offer_pkr, verified, available, phone)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO workers (id, name, category, area, latitude, longitude, rating, jobs, years_experience, offer_pkr, verified, available, phone, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const w of workers) {
-      stmt.run(...w);
+      stmt.run(...w, w[10] === 1 ? 'approved' : 'pending');
     }
+  }
+
+  // Demo worker login (seeded demo only, same spirit as customer@demo.test):
+  // worker@demo.test / demo1234 signs in as the seeded approved worker Usman Ahmed.
+  const demoWorker = db
+    .prepare('SELECT id, email FROM workers WHERE id = ?')
+    .get('usman-ahmed') as { id: string; email: string | null } | undefined;
+  if (demoWorker && !demoWorker.email) {
+    db.prepare(
+      `UPDATE workers SET email = 'worker@demo.test', password_hash = ?,
+         status = 'approved', verified = 1 WHERE id = 'usman-ahmed'`,
+    ).run(bcrypt.hashSync('demo1234', 10));
   }
 }
