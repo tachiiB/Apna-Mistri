@@ -229,3 +229,74 @@ requests retry with backoff, live events reconnect with backoff.
 - Push notifications and in-app VoIP remain external (see Part 10).
 - Worker app was edited by another agent in parallel; this phase did not
   touch `worker-app/` and did not push.
+
+## Regression + simulation audit (2026-12-31, Zain's ask)
+
+Checked every simulated behaviour and previously-working feature in
+SIMULATIONS.md (customer + worker), BACKEND_HANDOFF.md,
+INTEGRATION_HANDOFF.md and this log, by code inspection + tests.
+Counts before fixes: customer 42 items (18 working-live, 13 broken,
+7 still simulated in live mode, 1 demo-only, 2 blocked external,
+1 pending admin); worker 37 (16 working, 12 broken, 3 simulated,
+2 demo-only, 2 pending admin, 2 blocked); backend 25 (8 working,
+11 broken, 3 simulated, 2 pending admin, 1 blocked).
+Tests before fixes: backend 4 suites pass, customer/worker tsc+lint pass
+— but happy-path only, so the broken rows below were invisible to them.
+
+### Fixed and pushed to zain-integration
+- `008f245` fix(backend): enforce booking rules and validation —
+  state-machine guards (price-then-time, job order, confirm only after
+  request), counter/offer >= Rs.300 whole rupees, booking window
+  today..+6 6AM-10PM + category/worker-category match, deadline
+  integrity (legacy missed bypass closed, no-deadline miss refused),
+  urgent price-agree confirms, interested no longer auto-sends listed
+  offer, open-urgent claim eligibility (notified/category/available)
+  with payload validated before claim, support category whitelist +
+  500-char limit + photo, chat photo validation + closed after
+  completion, integer rating, customer refuse-start endpoint, maps
+  honest empty + timeout (no invented places), price retrain needs
+  auth, nearby no longer leaks phone / ML estimate separate from
+  listed offer / real free window, slots 6AM-10PM overlap-aware +
+  unknown worker 404, KD-tree longitude factor, backend/.env loaded,
+  demo seed off in production. New test_audit_fixes suite; older tests
+  updated to dynamic dates and real rules.
+- `68673d6` fix(customer): live workers, urgent confirm, real slots —
+  scheduled list + Home nearby from API (samples demo-only), urgent
+  offers no sample fallback in live, No-Workers retry refetches,
+  Trusted Professionals tile opens Find Workers, free slots empty =
+  none + stale selection cleared, urgent idempotency per talk (not
+  per worker forever), no fabricated worker greeting live, declined
+  handled, confirm/end-negotiation on server, 3rd miss reported,
+  refuse-start sent to server, rating rollback on failure,
+  bookingsApi checks HTTP status.
+- `164e432` fix(worker): urgent live events, real calendar,
+  registration — urgent:request handled live, time-hold mapping
+  (customer proposal accept-able, expired state), worker bookings =
+  confirmed only, real 7-day calendar matching customer slot format,
+  support failure no longer fake-submitted, Home no sample
+  location/98% and shows running job, en-route trip playback
+  demo-only, worker registration-web really submits (pending
+  account; CNIC not sent/stored — admin phase), customer
+  registration errors shown instead of silent failure.
+Secret scan before every push: clean (only labelled demo logins).
+
+### Still pending, with reasons
+- Pending admin: worker approval/rejection reason/suspension,
+  support accept + admin chat + resolve (chat can never open yet).
+- Blocked external: push notifications (EAS dev build), in-app
+  VoIP/incoming ringing (WebRTC); mute/speaker remain local toggles
+  on the tel: call screen.
+- Binary assets: customer/worker images+fonts still local/ZIP only
+  (snapshot push is UTF-8 only); needs normal git push from Zain's PC.
+- Known remaining gaps (not fixed this pass): drawn job/en-route maps
+  (live GPS moves progress, real map tiles not rendered in job card),
+  worker GPS watch (one-shot only, no expo-location in worker app),
+  notifications in-memory only (lost on restart, both apps),
+  restart loses time-hold/notifications/search state (customer),
+  demo mode not standalone (auth/nearby still need backend),
+  avatar fallback photo for unknown workers, sample profile shown
+  until first load, optimistic actions without full rollback,
+  support submit retry can duplicate (customer), coords from location
+  picker not saved with profile/booking.
+- Phone-only verification: Expo Go on Zain's phone (same Wi-Fi,
+  backend + both apps) — cannot be tested from here.
