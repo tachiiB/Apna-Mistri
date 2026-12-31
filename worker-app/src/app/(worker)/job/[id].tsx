@@ -1,9 +1,10 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { useEffect } from 'react';
 import { Alert } from 'react-native';
 
 import { t, tDay, useLanguage } from '../../../i18n';
 import { isJobStage, sampleConversation } from '../../../data/job';
+import { isDemoMode } from '../../../services/apiConfig';
 import { JobChatScreen } from '../../../screens/JobChatScreen';
 import { useReadOnFocus } from '../../../state/useReadOnFocus';
 import { useWorker } from '../../../state/WorkerProvider';
@@ -17,11 +18,13 @@ export default function JobRoute() {
   const worker = useWorker();
   const { openStage } = worker;
   const booking = worker.bookings.find((item) => item.id === id) ?? worker.bookings[0];
-  useReadOnFocus(booking.id);
+  useReadOnFocus(booking?.id ?? id);
 
   useEffect(() => {
-    if (isJobStage(stage)) openStage(booking.id, stage);
-  }, [booking.id, stage, openStage]);
+    if (booking && isJobStage(stage)) openStage(booking.id, stage);
+  }, [booking, stage, openStage]);
+
+  if (!booking) return <Redirect href="/bookings" />;
 
   return (
     <JobChatScreen
@@ -29,7 +32,7 @@ export default function JobRoute() {
       session={worker.sessionFor(booking.id)}
       workerAvatar={worker.profile.avatar}
       // A booking made in the app keeps its whole negotiation.
-      messages={worker.requestSessions[booking.id]?.messages ?? sampleConversation(booking.id)}
+      messages={worker.requestSessions[booking.id]?.messages ?? (isDemoMode() ? sampleConversation(booking.id) : [])}
       onBack={goBack}
       onCall={() => router.navigate(`/call/${booking.id}`)}
       onShowInfo={() =>

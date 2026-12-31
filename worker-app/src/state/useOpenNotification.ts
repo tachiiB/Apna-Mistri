@@ -19,7 +19,7 @@ export function useOpenNotification() {
       case 'schedulePending':
       case 'requestEnded':
         // The request may have moved on since the notification was sent.
-        return router.navigate(requestPath(targetId, requestSessions[targetId].status));
+        return router.navigate(requestPath(targetId, requestSessions[targetId]?.status ?? 'new'));
       case 'scheduleAccepted':
       case 'message':
       case 'jobStarted':

@@ -4,7 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { t, tDay, useLanguage } from '../../i18n';
 import type { Booking } from '../../data/bookings';
 import { bookingTypeOf } from '../../data/bookingType';
-import { sampleRequests, type BookingRequest } from '../../data/requests';
+import type { BookingRequest } from '../../data/requests';
 import WorkerHomeScreen, {
   sampleWorkerHome,
   type GlyphName,
@@ -54,9 +54,9 @@ const toBookingCard = ({
 export default function HomeRoute() {
   useLanguage();
   const focused = useIsFocused();
-  const { profile, earnings, requestSessions, newRequestCount, unreadCount } = useWorker();
+  const { profile, earnings, requests, requestSessions, newRequestCount, unreadCount, online, setOnline } = useWorker();
   const { upcoming } = useBookingPeriods();
-  const request = sampleRequests.find(({ id }) => requestSessions[id].status === 'new');
+  const request = requests.find(({ id }) => requestSessions[id]?.status === 'new');
   // BACKEND(current-job): a job that has started is no longer in `upcoming`.
   const booking = upcoming.at(0);
   const openProfile = () => router.navigate('/edit-profile');
@@ -67,11 +67,10 @@ export default function HomeRoute() {
       {focused ? <StatusBar style="dark" /> : null}
       <WorkerHomeScreen
         data={{
-          // BACKEND(home-stats): the location and completion rate are sample values.
-          // BACKEND(online-status): pass `initiallyOnline` and `onToggleOnline` to connect the switch.
           ...sampleWorkerHome,
           worker: {
             ...sampleWorkerHome.worker,
+            location: profile.serviceArea || sampleWorkerHome.worker.location,
             name: profile.name,
             avatar: profile.avatar,
             verified: profile.verified,
@@ -93,6 +92,8 @@ export default function HomeRoute() {
           },
           pendingRequests: newRequestCount,
         }}
+        initiallyOnline={online}
+        onToggleOnline={setOnline}
         onOpenNotifications={() => router.navigate('/notifications')}
         onOpenProfile={openProfile}
         onManageSkills={openProfile}

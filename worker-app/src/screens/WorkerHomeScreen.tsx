@@ -269,6 +269,12 @@ export default function WorkerHomeScreen({
   const metrics = useMetrics(insets);
   const { styles } = metrics;
   const [online, setOnline] = React.useState(initiallyOnline);
+  // The server value can arrive after first render; adopt it when it changes.
+  const [seenInitialOnline, setSeenInitialOnline] = React.useState(initiallyOnline);
+  if (seenInitialOnline !== initiallyOnline) {
+    setSeenInitialOnline(initiallyOnline);
+    setOnline(initiallyOnline);
+  }
 
   /** `next` is the asked status. It stays the same while the pop-up fades out. */
   const [ask, setAsk] = React.useState({ visible: false, next: true });

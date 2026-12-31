@@ -2,7 +2,7 @@ import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { Alert } from 'react-native';
 
 import { t, useLanguage } from '../../../i18n';
-import { findRequest, requestPath } from '../../../data/requests';
+import { requestPath } from '../../../data/requests';
 import { NegotiationScreen } from '../../../screens/NegotiationScreen';
 import { useReadOnFocus } from '../../../state/useReadOnFocus';
 import { useWorker } from '../../../state/WorkerProvider';
@@ -14,8 +14,8 @@ export default function NegotiationRoute() {
   const worker = useWorker();
   useReadOnFocus(id);
 
-  const request = findRequest(id);
-  if (!request) return <Redirect href="/requests" />;
+  const request = worker.requests.find((item) => item.id === id);
+  if (!request || !worker.requestSessions[id]) return <Redirect href="/requests" />;
 
   // There is no chat before "Interested", and a confirmed booking continues in the job chat.
   const session = worker.requestSessions[id];

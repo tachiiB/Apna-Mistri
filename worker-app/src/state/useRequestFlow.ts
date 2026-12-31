@@ -5,7 +5,6 @@ import type { ChatImage } from '../data/job';
 import type { AppNotification } from '../data/notifications';
 import {
   demoTimeReplies,
-  findRequest,
   MAX_MISSED_REPLIES,
   NEW_TIME_LIMIT_MS,
   sampleRequestSessions,
@@ -15,6 +14,8 @@ import {
 } from '../data/requests';
 import { formatSlot, type TimeSlot } from '../data/schedule';
 import { formatPkr } from '../utils/format';
+import { isDemoMode } from '../services/apiConfig';
+import { workerApi, type WorkerEvent } from '../services/workerApi';
 import { useRecords, useTimers } from './hooks';
 import { createMessage } from './messages';
 
@@ -49,9 +50,22 @@ const inSentence = (slot: TimeSlot) => formatSlot(slot).replace(t('Today'), t('t
  * Letting the time run out `MAX_MISSED_REPLIES` times ends the request. A confirmed
  * booking never ends by itself.
  */
-export function useRequestFlow(notify: (notification: NewNotification) => void) {
-  const { records, read, patch } = useRecords<RequestSession>(sampleRequestSessions);
+export function useRequestFlow(
+  notify: (notification: NewNotification) => void,
+  getRequests: () => BookingRequest[] = () => [],
+  onServerChange: () => void = () => {},
+) {
+  const demo = isDemoMode();
+  const { records, read, patch, replaceAll } = useRecords<RequestSession>(
+    demo ? sampleRequestSessions : () => ({}),
+  );
   const later = useTimers();
+  const findRequest = (id: string) => getRequests().find((request) => request.id === id);
+  /** Real mode: report the action; the server/WS answer drives the next state. */
+  const report = (id: string, event: WorkerEvent, extra: Record<string, unknown> = {}) => {
+    if (demo) return;
+    workerApi.event(id, event, extra).then(onServerChange, onServerChange);
+  };
 
   const actions = useMemo(() => {
     const say = (id: string, from: 'worker' | 'customer', text: string, image?: ChatImage) => [
@@ -159,6 +173,7 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
         deadline: Date.now() + NEW_TIME_LIMIT_MS,
       };
       patch(id, { hold });
+      if (!demo) return;
 
       later(() => {
         if (read(id)?.hold !== hold) return;
@@ -251,8 +266,10 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
 
     return {
       declineRequest: (id: string) => {
-        // BACKEND(decline): tell the customer, so they can choose another worker.
-        if (read(id)?.status === 'new') patch(id, { status: 'declined' });
+        if (read(id)?.status === 'new') {
+          patch(id, { status: 'declined' });
+          report(id, 'declined');
+        }
       },
       /** Opens the negotiation. Nothing is agreed or confirmed yet. */
       showInterest: (id: string) => {
@@ -260,8 +277,11 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
         if (!request || read(id)?.status !== 'new') return;
         patch(id, {
           status: 'negotiating',
-          messages: say(id, 'customer', t(request.firstMessage)),
+          messages: request.firstMessage
+            ? say(id, 'customer', t(request.firstMessage))
+            : (read(id)?.messages ?? []),
         });
+        report(id, 'interested');
       },
       sendOffer: (id: string, amountPkr: number) => {
         const session = read(id);
@@ -279,12 +299,17 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
               : t('I can do it for {price}.', { price: formatPkr(amountPkr) }),
           ),
         });
-        later(() => customerAnswersOffer(id, isFirst), DEMO_PRICE_REPLY_MS);
+        report(id, 'counter_offer', { amountPkr, pricePkr: amountPkr });
+        if (demo) later(() => customerAnswersOffer(id, isFirst), DEMO_PRICE_REPLY_MS);
       },
       acceptOffer: (id: string) => {
         const session = read(id);
         if (session?.status !== 'negotiating' || session.offer?.from !== 'customer') return;
         agree(id, session.offer.amountPkr, 'worker');
+        report(id, 'price_agreed', {
+          amountPkr: session.offer.amountPkr,
+          pricePkr: session.offer.amountPkr,
+        });
       },
       // BACKEND(request-withdrawn): the customer can also end it, by cancelling or choosing someone else.
       endNegotiation: (id: string) => {
@@ -294,6 +319,8 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
           offer: null,
           messages: say(id, 'worker', t('Sorry, we can’t agree on a price.')),
         });
+        // No separate end-negotiation event in the contract; declining ends it.
+        report(id, 'declined');
       },
       /** Sends a time to the customer. It is not confirmed until they accept it. */
       proposeTime: (id: string, slot: TimeSlot) => {
@@ -311,7 +338,8 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
             t('Would {slot} work for you?', { slot: inSentence(proposal) }),
           ),
         });
-        later(() => customerAnswersTime(id, proposal), DEMO_TIME_REPLY_MS);
+        report(id, 'send_time', { day: proposal.day, from: proposal.from, to: proposal.to });
+        if (demo) later(() => customerAnswersTime(id, proposal), DEMO_TIME_REPLY_MS);
       },
       /** The customer asked for this time, so accepting it confirms the booking. */
       acceptNewTime: (id: string) => {
@@ -326,6 +354,7 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
             t('{slot} works for me. See you then.', { slot: formatSlot(session.slot) }),
           ),
         });
+        report(id, 'accept_time');
       },
       askForAnotherTime: (id: string) => {
         const session = read(id);
@@ -336,13 +365,20 @@ export function useRequestFlow(notify: (notification: NewNotification) => void) 
         patch(id, {
           messages: say(id, 'worker', t('I’m not free then. Please suggest another time.')),
         });
-        waitForNewTime(id, session.hold.refused, demoSlots.slice(answered + 1));
+        report(id, 'refuse_time');
+        waitForNewTime(id, session.hold.refused, demo ? demoSlots.slice(answered + 1) : []);
       },
-      /** BACKEND(messages): send this to the customer. */
-      sendRequestMessage: (id: string, text: string, image?: ChatImage) =>
-        patch(id, { messages: say(id, 'worker', text, image) }),
+      sendRequestMessage: (id: string, text: string, image?: ChatImage) => {
+        patch(id, { messages: say(id, 'worker', text, image) });
+        if (!demo) {
+          workerApi
+            .sendMessage(id, text, image?.uri)
+            .then(onServerChange, onServerChange);
+        }
+      },
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [later, notify, patch, read]);
 
-  return { requestSessions: records, requestActions: actions };
+  return { requestSessions: records, requestActions: actions, replaceRequestSessions: replaceAll, patchRequestSession: patch };
 }

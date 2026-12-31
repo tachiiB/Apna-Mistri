@@ -55,5 +55,9 @@ export function useRecords<T>(initial: () => Record<string, T>, fallback?: T) {
     },
     [fallback],
   );
-  return { records, read, add, patch };
+  const replaceAll = useCallback((next: Record<string, T>) => {
+    latest.current = next;
+    setRecords(next);
+  }, []);
+  return { records, read, add, patch, replaceAll };
 }

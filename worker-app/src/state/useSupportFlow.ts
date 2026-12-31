@@ -3,6 +3,8 @@ import { useMemo } from 'react';
 import { t } from '../i18n';
 import type { ChatImage } from '../data/job';
 import { describeQuery, type SupportQuery, type SupportQueryDraft } from '../data/support';
+import { isDemoMode } from '../services/apiConfig';
+import { workerApi } from '../services/workerApi';
 import { useRecords, useTimers } from './hooks';
 import { createMessage, nextId } from './messages';
 import type { NewNotification } from './useRequestFlow';
@@ -20,8 +22,12 @@ const demoReferenceId = () => `SUP-${String(Date.now()).slice(-5)}`;
 const noQueries = (): Record<string, SupportQuery> => ({});
 
 /** A support query: sending -> submitted -> accepted. Every query has its own chat. */
-export function useSupportFlow(notify: (notification: NewNotification) => void) {
-  const { records, read, add, patch } = useRecords<SupportQuery>(noQueries);
+export function useSupportFlow(
+  notify: (notification: NewNotification) => void,
+  onServerChange: () => void = () => {},
+) {
+  const demo = isDemoMode();
+  const { records, read, add, patch, replaceAll } = useRecords<SupportQuery>(noQueries);
   const later = useTimers();
 
   const actions = useMemo(() => {
@@ -65,10 +71,25 @@ export function useSupportFlow(notify: (notification: NewNotification) => void) 
           submittedAt: Date.now(),
           messages: [],
         });
-        later(() => {
-          patch(id, { status: 'submitted', referenceId: demoReferenceId() });
-          later(() => accept(id), DEMO_ACCEPT_MS);
-        }, DEMO_SEND_MS);
+        if (demo) {
+          later(() => {
+            patch(id, { status: 'submitted', referenceId: demoReferenceId() });
+            later(() => accept(id), DEMO_ACCEPT_MS);
+          }, DEMO_SEND_MS);
+        } else {
+          // Real: Admin acceptance arrives over the live socket / refetch.
+          workerApi
+            .submitSupport(category, details.trim())
+            .then((query) => {
+              patch(id, {
+                id: query.id || id,
+                status: query.status,
+                referenceId: query.referenceId,
+              });
+              onServerChange();
+            })
+            .catch(() => patch(id, { status: 'submitted' }));
+        }
         return id;
       },
       sendSupportMessage: (id: string, text: string, image?: ChatImage) => {
@@ -76,6 +97,10 @@ export function useSupportFlow(notify: (notification: NewNotification) => void) 
         if (query?.status !== 'accepted') return;
         const isFirst = !query.messages.some(({ from }) => from === 'worker');
         patch(id, { messages: [...query.messages, createMessage('worker', text, { image })] });
+        if (!demo) {
+          workerApi.sendSupportMessage(id, text, image?.uri).then(onServerChange, onServerChange);
+          return;
+        }
         // The demo admin answers once.
         if (!isFirst) return;
         later(() => {
@@ -96,7 +121,8 @@ export function useSupportFlow(notify: (notification: NewNotification) => void) 
         }, DEMO_ADMIN_REPLY_MS);
       },
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [add, later, notify, patch, read]);
 
-  return { queries: records, supportActions: actions };
+  return { queries: records, supportActions: actions, replaceQueries: replaceAll, patchQuery: patch };
 }

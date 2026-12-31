@@ -5,6 +5,8 @@ import type { Booking } from '../data/bookings';
 import type { Payment } from '../data/earnings';
 import { sampleSession, type ChatImage, type JobSession, type JobStage } from '../data/job';
 import { formatClock, formatWeekday } from '../utils/format';
+import { isDemoMode } from '../services/apiConfig';
+import { workerApi, type WorkerEvent } from '../services/workerApi';
 import { useRecords, useTimers } from './hooks';
 import { createMessage } from './messages';
 import type { NewNotification } from './useRequestFlow';
@@ -33,14 +35,55 @@ const departureMessage = () =>
 export function useJobFlow(
   notify: (notification: NewNotification) => void,
   recordPayment: (payment: Payment) => void,
+  onServerChange: () => void = () => {},
+  getProfileCoords: () => { latitude: number; longitude: number } | null = () => null,
 ) {
-  const { records, read, patch } = useRecords<JobSession>(sampleSessions, DEFAULT_SESSION);
+  const demo = isDemoMode();
+  const { records, read, patch, replaceAll } = useRecords<JobSession>(
+    demo ? sampleSessions : () => ({}),
+    DEFAULT_SESSION,
+  );
   const later = useTimers();
+  const report = (id: string, event: WorkerEvent, extra: Record<string, unknown> = {}) => {
+    if (demo) return;
+    workerApi.event(id, event, extra).then(onServerChange, onServerChange);
+  };
+  /** GPS when the device offers it, otherwise the profile coordinates. */
+  const reportLocation = (id: string) => {
+    if (demo) return;
+    const fallback = getProfileCoords();
+    const send = (coords: { latitude: number; longitude: number } | null) => {
+      if (coords) report(id, 'location', coords);
+    };
+    const geo = (
+      globalThis as {
+        navigator?: {
+          geolocation?: {
+            getCurrentPosition: (
+              ok: (pos: { coords: { latitude: number; longitude: number } }) => void,
+              err?: () => void,
+              opts?: Record<string, unknown>,
+            ) => void;
+          };
+        };
+      }
+    ).navigator?.geolocation;
+    if (geo) {
+      geo.getCurrentPosition(
+        (pos) => send({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+        () => send(fallback),
+        { timeout: 5000 },
+      );
+    } else {
+      send(fallback);
+    }
+  };
 
   const actions = useMemo(() => {
     return {
       /** Jump straight to a stage, filled with the sample times. */
       openStage: (id: string, stage: JobStage) => {
+        if (!demo) return; // Deep-link stage jumps are a demo presentation aid.
         const now = Date.now();
         patch(id, {
           ...sampleSession(stage),
@@ -57,9 +100,15 @@ export function useJobFlow(
           departedAt: Date.now(),
           sent: [...session.sent, departureMessage()],
         });
+        report(id, 'departed');
+        reportLocation(id);
       },
       arrive: (id: string) => {
-        if (read(id)?.stage === 'departed') patch(id, { stage: 'arrived' });
+        if (read(id)?.stage === 'departed') {
+          patch(id, { stage: 'arrived' });
+          report(id, 'arrived');
+          reportLocation(id);
+        }
       },
       /** The timer only starts once the customer has approved. */
       // BACKEND(start-refused): the customer can also answer "Not yet".
@@ -67,6 +116,8 @@ export function useJobFlow(
         const session = read(id);
         if (session?.stage !== 'arrived' || session.startRequested) return;
         patch(id, { startRequested: true });
+        report(id, 'request_start');
+        if (!demo) return;
         later(() => {
           const current = read(id);
           if (current?.stage !== 'arrived' || !current.startRequested) return;
@@ -102,7 +153,9 @@ export function useJobFlow(
           elapsed: session.elapsed + running,
           runningSince: null,
         });
+        report(id, 'request_completion');
         // The job is only completed once the customer has confirmed.
+        if (!demo) return;
         later(() => {
           if (read(id)?.stage !== 'completionRequested') return;
           const completedAt = Date.now();
@@ -128,9 +181,11 @@ export function useJobFlow(
         patch(id, {
           sent: [...session.sent, createMessage('worker', text, { stage: session.stage, image })],
         });
+        if (!demo) workerApi.sendMessage(id, text, image?.uri).then(onServerChange, onServerChange);
       },
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [later, notify, patch, read, recordPayment]);
 
-  return { jobs: records, jobActions: actions };
+  return { jobs: records, jobActions: actions, replaceJobs: replaceAll, patchJob: patch };
 }

@@ -2,6 +2,7 @@ import { router, usePathname } from 'expo-router';
 import { useEffect, useEffectEvent, useRef } from 'react';
 import { Keyboard } from 'react-native';
 
+import { isDemoMode } from '../services/apiConfig';
 import { useWorker } from './WorkerProvider';
 
 /**
@@ -26,7 +27,8 @@ export function useIncomingCalls() {
   });
 
   useEffect(() => {
-    if (!callerId) return;
+    // Real incoming calls arrive on the phone itself; only the demo rings here.
+    if (!callerId || !isDemoMode()) return;
     const timer = setTimeout(() => ring(callerId), DEMO_CALL_AFTER_MS);
     return () => clearTimeout(timer);
   }, [callerId]);

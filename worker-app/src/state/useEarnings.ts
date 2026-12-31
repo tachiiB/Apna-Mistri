@@ -4,8 +4,11 @@ import {
   calculateEarnings,
   SAMPLE_MONTHLY_GOAL_PKR,
   samplePayments,
+  type Earnings,
   type Payment,
 } from '../data/earnings';
+import { isDemoMode } from '../services/apiConfig';
+import { workerApi } from '../services/workerApi';
 import { readSaved, save } from '../utils/storage';
 import { useToday } from './hooks';
 
@@ -24,7 +27,9 @@ const load = (): SavedEarnings =>
  * BACKEND(earnings): load the payments from the server and save the goal there.
  */
 export function useEarnings() {
+  const demo = isDemoMode();
   const [saved, setSaved] = useState(load);
+  const [serverEarnings, setServerEarnings] = useState<Earnings | null>(null);
   const today = useToday();
 
   useEffect(() => save(STORAGE_KEY, saved), [saved]);
@@ -40,13 +45,40 @@ export function useEarnings() {
     [],
   );
   const setMonthlyGoal = useCallback(
-    (monthlyGoalPkr: number) => setSaved((current) => ({ ...current, monthlyGoalPkr })),
-    [],
+    (monthlyGoalPkr: number) => {
+      setSaved((current) => ({ ...current, monthlyGoalPkr }));
+      setServerEarnings((current) =>
+        current
+          ? {
+              ...current,
+              monthlyGoalPkr,
+              goalPercent:
+                monthlyGoalPkr > 0
+                  ? Math.min(100, Math.floor((current.monthPkr * 100) / monthlyGoalPkr))
+                  : 0,
+            }
+          : current,
+      );
+      if (!demo) workerApi.saveMonthlyGoal(monthlyGoalPkr).catch(() => {});
+    },
+    [demo],
   );
+  const refreshEarnings = useCallback(async () => {
+    if (demo) return;
+    try {
+      setServerEarnings(await workerApi.earnings(saved.monthlyGoalPkr));
+    } catch {
+      // Keep the last known figures; the next live event retries.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo]);
 
-  const earnings = useMemo(
+  const localEarnings = useMemo(
     () => calculateEarnings(saved.payments, saved.monthlyGoalPkr, today),
     [saved, today],
   );
-  return { earnings, recordPayment, setMonthlyGoal };
+  const earnings = demo
+    ? localEarnings
+    : (serverEarnings ?? { ...localEarnings, todayPkr: 0, todayJobs: 0, monthPkr: 0, goalPercent: 0, lifetimeJobs: 0, lifetimePkr: 0 });
+  return { earnings, recordPayment, setMonthlyGoal, refreshEarnings };
 }

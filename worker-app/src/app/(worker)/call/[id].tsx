@@ -10,12 +10,22 @@ import { goBack } from '../../../utils/navigation';
 export default function CallRoute() {
   useLanguage();
   const { id, incoming } = useLocalSearchParams<{ id: string; incoming?: string }>();
-  const { bookings } = useWorker();
+  const { bookings, requests } = useWorker();
+  const booking =
+    bookings.find((item) => item.id === id) ??
+    requests
+      .filter((item) => item.id === id)
+      .map((item) => ({
+        customerName: item.customerName,
+        avatar: item.avatar,
+        chatAvatar: item.chatAvatar,
+        customerPhone: item.customerPhone,
+      }))[0];
   const { status, seconds, muted, speakerOn, answer, toggleMute, toggleSpeaker } = useCall(
     incoming === '1',
+    booking?.customerPhone,
   );
 
-  const booking = bookings.find((item) => item.id === id);
   if (!booking) return <Redirect href="/chats" />;
 
   return (
