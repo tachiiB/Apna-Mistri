@@ -85,3 +85,147 @@ When the backend accepts the action, only real events drive the UI — no demo t
   labelled demo in docs. .gitignore now covers .env, .env.*, *.db, node_modules.
 - GPT/ChatGPT: no part needed it; all parts done directly. Flagged external parts remain
   push notifications + in-app VoIP + worker/admin merge (second ZIP).
+
+## Phase 2 — Backend for customer + worker (2026-12-31)
+
+Admin is a later phase and was not built. The worker ZIP's server code is not
+available here (only the `worker-frontend` branch frontend), so the worker
+contract below is contract-based: it follows the original task contract plus
+the shapes the worker app's API client already maps (top-level
+`token`/`refreshToken`, weekly availability object, earnings
+today/month/goal fields). Binary assets note: images/fonts stay in the
+handover ZIP/local copy (see Part 1 log); no asset files were changed here.
+
+### Commits (local, not pushed by this agent)
+- `0ecf697` fix(backend): authenticated WebSocket and env JWT secret
+- `2354de6` feat(backend): worker accounts and role-checked booking events
+  (includes urgent matching + earnings; one commit because the routes share
+  the same booking-event core)
+- `9d59a76` feat(customer): demo timers only in explicit demo mode
+- `663b75c` fix(customer): call status without setState in effect
+- `4b83a3a` test(backend): customer-worker end-to-end flow
+
+### Security / auth
+- `JWT_SECRET` from env (`backend/.env.example`); production
+  (`NODE_ENV=production`) startup fails clearly if missing or < 32 chars;
+  non-production uses a dev-only fallback with a warning.
+- Access JWTs carry `sub` + `role` (`customer`|`worker`), 15 min; separate
+  refresh tables (`refresh_tokens`, `worker_refresh_tokens`), rotated on renew.
+- WebSocket `/ws` and worker alias `/me/live` require a valid JWT
+  (`?token=` or `Authorization: Bearer`); identity comes from the token,
+  unauthenticated handshakes get 401. Hub: `pushToCustomer` / `pushToWorker`
+  (`pushToUser` kept for compatibility). Customer app sends its token and
+  reconnects with backoff, re-reading the session each time.
+- Role walls: customer token on worker routes = 403, worker token on customer
+  routes = 403, chat/support sender cannot be faked, support accept is Admin
+  only (403 for customers until the admin phase).
+
+### Worker accounts
+- `workers` gained `email`, `password_hash`, `status`
+  (approved/pending/rejected/suspended; seeded verified = approved),
+  `availability` + `available`, `working_hours`, `earnings_goal_pkr`,
+  `profile_photo`, `bio`, `skills`; weekly schedule in normalized
+  `worker_availability` (worker_id, weekday, working, from, to).
+- Demo worker login (seeded demo only): `worker@demo.test` / `demo1234`
+  = Usman Ahmed (`usman-ahmed`), approved.
+- `POST /api/worker/auth/login|register|renew|logout` — register creates
+  `status=pending, verified=0`; pending can sign in (app shows restriction
+  screen) but booking routes return 403 until approved. Suspended/rejected
+  login = 403 with status. Responses carry `kind`, `session`, top-level
+  `token`/`accessToken`/`refreshToken`/`expiresAt`, and `worker` profile.
+- `GET/PATCH /api/worker/profile` (name, area/serviceArea, category/trade,
+  phone, workingHours, bio/about, skills, offerPkr, yearsExperience,
+  latitude/longitude, earningsGoalPkr/monthlyGoalPkr, profilePhoto);
+  `PATCH /api/worker/availability` accepts `{online}`, `{available}`,
+  `{availability:'available'|'busy'|'offline'}`, or a weekly object
+  `{availability:{Monday:{working,from,to},...}}`. Profile returns the weekly
+  object as `availability` plus `availabilityStatus`, `online`, `available`.
+  Customer slots (`/api/workers/:id/slots`) honour the weekly schedule.
+
+### Bookings, events, urgent, earnings, chat, support
+- `GET /api/worker/requests` = my active assigned bookings + open urgent
+  bookings I was notified about (see below) and have not declined.
+  `GET /api/worker/bookings[/:id]` = my bookings with customer name/phone.
+- `POST /api/worker/bookings/:id/event` with `event` in: `interested`,
+  `accept`/`claim` (alias), `declined`, `counter_offer`, `price_agreed`,
+  `send_time`, `accept_time`, `refuse_time`, `departed`, `arrived`,
+  `request_start`, `request_completion`, `location`
+  (fields: `pricePkr`, `day/from/to`, `latitude/longitude`). Assigned worker
+  only; another worker gets 409. The old customer `worker-event` endpoint now
+  returns 403.
+- Customer actions stay on `/api/bookings/:id/*`: `counter`, `accept-offer`,
+  `propose-time`, `refuse-time`, `accept-time`, `end-negotiation`,
+  `confirm-start`, `confirm-complete`, `rate`, `messages`, plus new
+  `missed-time` (server checks its own 2-minute deadline, 5 s grace;
+  3 misses end the request). Every event is pushed to BOTH parties over WS
+  with `actor` (`customer`|`worker`) and `event` name; job steps also as
+  `job:event`, GPS as `worker:location`, chat as `chat:message`.
+- Urgent: with `workerId` (customer picked a worker from offers) the booking
+  is assigned to that worker as before, preserving the customer UI. Without
+  `workerId` it is an open request (`worker_id` NULL): the nearest (KD-tree)
+  up to 10 available, verified, approved workers of the category are notified
+  (`urgent:request` WS + `urgent_notifications` row) and see it in requests;
+  first to `interested`/`accept`/`counter_offer`/`price_agreed` claims it
+  atomically, the second gets 409. Declining an open urgent only hides it for
+  that worker (`booking_declines`).
+- The ML fair-price estimate is stored as `fair_estimate_pkr` (also returned
+  as `estimate_pkr` to workers) and is never converted into a worker offer:
+  `worker_offer_pkr` starts NULL; `interested` without a price uses the
+  worker's own listed `offer_pkr`. `last_offer_from` / `proposed_by` record
+  who moved last.
+- Booking create is idempotent with `Idempotency-Key` header (customer app
+  sends `customer-<localId>`): a repeat returns the original booking (200).
+- Earnings: `GET /api/worker/earnings` from completed bookings at the agreed
+  price, credited exactly once on the first `confirm-complete` (duplicate
+  confirm is a no-op); returns total/lifetime, today, month, goal
+  (`goalPkr`/`monthlyGoalPkr`, `goalPercent`), completed/lifetime jobs and
+  entries. `PATCH /api/worker/earnings/goal {goalPkr}`. Worker `jobs` count
+  increments on completion (once), not on rating.
+- Chat: `GET/POST /api/worker/bookings/:id/messages` on own bookings
+  (text + `photoUrl`); customer chat unchanged. Support:
+  `GET/POST /api/worker/support`, `GET/POST /api/worker/support/:id/messages`
+  (own queries, one per category; chat opens after Admin accepts — admin
+  phase). Customer support follows the same rule now.
+
+### DB mapping (unification decision)
+A full split into `booking_requests`/`request_threads`/`jobs`/
+`thread_messages` was not done: it would break the working customer app for
+no behaviour gain. The central `bookings` record is the unified
+request+thread+job (status = negotiation, job_stage = job lifecycle,
+proposed_*/deadline_at/missed_replies = time thread, agreed/worker/customer
+offer = price thread); `messages` = thread messages; `ratings` unchanged;
+`worker_availability` is normalized; refresh tokens are separate per role.
+IDs: TEXT for customers/workers/bookings/support, INTEGER for
+messages/ratings. Migrations run on existing DBs (verified on a copy with
+rows: worker_id rebuilt nullable, data + FKs intact, reopen idempotent).
+
+### Demo mode (customer)
+Simulated worker/admin replies, demo trip playback and the fake call sequence
+run ONLY with `EXPO_PUBLIC_DEMO_MODE=1` (see root `.env.example`). Default:
+no fake replies — real WS events drive the UI, failed booking/support/offer
+requests retry with backoff, live events reconnect with backoff.
+
+### Tests
+- Backend `npm run typecheck` pass; `npm test` pass: step 1 (discovery/ML),
+  step 2 (now with real worker login), integration (worker actions reach
+  customer), and new `test_customer_worker.ts` E2E: production JWT refusal,
+  customer+worker login, pending worker 403 then approval, role 403s, WS
+  without token rejected + `/me/live` alias, scheduled booking + idempotent
+  duplicate, worker counter -> customer WS, customer counter -> worker WS,
+  time send/refuse/propose/accept, 2-min/3-miss via moved server deadline,
+  open urgent two workers one assignment (second 409), departed/location/
+  arrived, request start -> confirm, request completion -> confirm ->
+  earnings once (duplicate confirm no double), chat both ways, profile/
+  availability/weekly slots, worker support category-unique, restart
+  persistence (DB reopened, booking + earnings intact).
+- Customer `npx tsc --noEmit` pass; eslint clean on changed customer files.
+- Secret scan: no real secrets added; only labelled seeded demo logins
+  (`customer@demo.test`, `worker@demo.test`, both `demo1234`) and
+  `.env.example` placeholders. `.gitignore` already covers `.env*` (except
+  examples), `*.db`, `node_modules`.
+
+### Still later / blockers
+- Admin phase: worker approval, support accept/chat as admin, suspension.
+- Push notifications and in-app VoIP remain external (see Part 10).
+- Worker app was edited by another agent in parallel; this phase did not
+  touch `worker-app/` and did not push.
