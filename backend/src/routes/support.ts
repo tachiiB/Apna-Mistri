@@ -37,9 +37,16 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
     }
 
     const id = `SUP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+    const ts = new Date().toISOString();
     db.prepare(
-      'INSERT INTO support_queries (id, customer_id, category, details, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(id, req.customerId!, category.trim(), details?.trim() || '', 'pending', new Date().toISOString());
+      `INSERT INTO support_queries (id, customer_id, category, details, status, workflow_status, booking_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'pending', 'open', ?, ?, ?)`,
+    ).run(id, req.customerId!, category.trim(), details?.trim() || '',
+      typeof req.body?.bookingId === 'string' ? req.body.bookingId : null, ts, ts);
+    if (details?.trim()) {
+      db.prepare('INSERT INTO support_messages (query_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, 'customer', details.trim(), '', ts);
+    }
 
     const created = db.prepare('SELECT * FROM support_queries WHERE id = ?').get(id);
     res.status(201).json(created);
@@ -71,9 +78,14 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
       return;
     }
     const q = db
-      .prepare('SELECT status FROM support_queries WHERE id = ? AND customer_id = ?')
-      .get(String(req.params.id), req.customerId!) as { status: string } | undefined;
-    if (!q || q.status !== 'accepted') {
+      .prepare('SELECT status, workflow_status FROM support_queries WHERE id = ? AND customer_id = ?')
+      .get(String(req.params.id), req.customerId!) as { status: string; workflow_status: string } | undefined;
+    if (!q) { res.status(404).json({ error: 'Support query not found' }); return; }
+    if (q.workflow_status === 'resolved' || q.workflow_status === 'closed') {
+      res.status(409).json({ error: 'This support conversation is resolved/closed and read-only.' });
+      return;
+    }
+    if (q.status !== 'accepted') {
       res.status(400).json({ error: 'Support chat is not open until Admin accepts the query.' });
       return;
     }
@@ -85,6 +97,8 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
       .prepare('INSERT INTO support_messages (query_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(String(req.params.id), 'customer', text?.trim() || '', photoUrl || '', new Date().toISOString());
 
+    db.prepare("UPDATE support_queries SET workflow_status='open', updated_at=? WHERE id=?")
+      .run(new Date().toISOString(), String(req.params.id));
     const msg = db.prepare('SELECT * FROM support_messages WHERE id = ?').get(cur.lastInsertRowid);
     hub.pushToCustomer(req.customerId!, { type: 'support:message', payload: msg, actor: 'customer' });
     res.status(201).json(msg);
