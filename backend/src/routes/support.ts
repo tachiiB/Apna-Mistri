@@ -19,8 +19,12 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
   // Create support query; refuse duplicate category (BACKEND(support))
   router.post('/', (req: AuthedRequest, res) => {
     const { category, details } = req.body as { category?: string; details?: string };
-    if (!category?.trim()) {
-      res.status(400).json({ error: 'category is required' });
+    if (!category?.trim() || !['Job-related issues','Price & payment','Account & profile','Worker-related issues','Safety & security','App & technical issues','Other'].includes(category.trim())) {
+      res.status(400).json({ error: 'Unknown support category.' });
+      return;
+    }
+    if ((details?.trim().length || 0) > 500) {
+      res.status(400).json({ error: 'details must be 500 characters or fewer.' });
       return;
     }
 
@@ -61,7 +65,7 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
   });
 
   router.post('/:id/messages', (req: AuthedRequest, res) => {
-    const { sender, text } = req.body as { sender?: string; text?: string };
+    const { sender, text, photoUrl } = req.body as { sender?: string; text?: string; photoUrl?: string };
     if (sender && sender !== 'customer') {
       res.status(403).json({ error: 'Customers can only send messages as themselves.' });
       return;
@@ -73,13 +77,13 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: 'Support chat is not open until Admin accepts the query.' });
       return;
     }
-    if (!text?.trim()) {
-      res.status(400).json({ error: 'text is required' });
+    if (!text?.trim() && !photoUrl) {
+      res.status(400).json({ error: 'text or photoUrl is required' });
       return;
     }
     const cur = db
-      .prepare('INSERT INTO support_messages (query_id, sender, text, created_at) VALUES (?, ?, ?, ?)')
-      .run(String(req.params.id), 'customer', text.trim(), new Date().toISOString());
+      .prepare('INSERT INTO support_messages (query_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(String(req.params.id), 'customer', text?.trim() || '', photoUrl || '', new Date().toISOString());
 
     const msg = db.prepare('SELECT * FROM support_messages WHERE id = ?').get(cur.lastInsertRowid);
     hub.pushToCustomer(req.customerId!, { type: 'support:message', payload: msg, actor: 'customer' });

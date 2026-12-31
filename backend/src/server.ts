@@ -11,7 +11,19 @@ import { createSupportRouter } from './routes/support.js';
 import { createWorkerRouter } from './routes/worker.js';
 import { estimateFairPrice, getModelMeta, trainPriceModel } from './priceModel.js';
 import { WsHub, identityFromUpgrade } from './ws.js';
-import { assertJwtConfig } from './authCore.js';
+import { assertJwtConfig, verifyAccessToken } from './authCore.js';
+import fs from 'node:fs';
+import path from 'node:path';
+// Load backend/.env when present (documented in .env.example); real env wins.
+for (const candidate of [path.resolve(process.cwd(), '.env'), path.resolve(process.cwd(), 'backend/.env')]) {
+  if (fs.existsSync(candidate)) {
+    for (const line of fs.readFileSync(candidate, 'utf8').split(/\r?\n/)) {
+      const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line);
+      if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    }
+    break;
+  }
+}
 
 export function buildServer(dbPath?: string) {
   assertJwtConfig(); // production: fail clearly if JWT_SECRET is missing/short
@@ -57,7 +69,12 @@ export function buildServer(dbPath?: string) {
     res.json(estimateFairPrice({ category, description, distanceKm, hour }));
   });
 
-  app.post('/api/price/retrain', (_req, res) => {
+  app.post('/api/price/retrain', (req, res) => {
+    const header = req.headers.authorization || '';
+    if (!verifyAccessToken(header.startsWith('Bearer ') ? header.slice(7) : '')) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
     res.json(trainPriceModel(db));
   });
 

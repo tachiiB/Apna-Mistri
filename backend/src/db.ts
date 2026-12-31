@@ -11,7 +11,8 @@ export function createDb(dbPath: string = DB_PATH): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
   migrate(db);
-  seedData(db);
+  // Demo seed only outside production, or when explicitly requested.
+  if (process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === '1') seedData(db);
   return db;
 }
 
@@ -225,6 +226,8 @@ function migrate(db: DatabaseSync) {
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_workers_email
            ON workers(LOWER(email)) WHERE email IS NOT NULL`);
 
+  addColumnIfMissing(db, 'support_messages', 'photo_url', "TEXT DEFAULT ''");
+  addColumnIfMissing(db, 'worker_support_messages', 'photo_url', "TEXT DEFAULT ''");
   addColumnIfMissing(db, 'bookings', 'start_requested', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'bookings', 'not_yet_count', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'bookings', 'worker_latitude', 'REAL');

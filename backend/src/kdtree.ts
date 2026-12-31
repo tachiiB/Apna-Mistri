@@ -20,7 +20,7 @@ export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: numb
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   const c = 2 * Math.asin(Math.sqrt(a));
-  return Math.round(R * c * 10) / 10;
+  return R * c;
 }
 
 export class GeoKDTree<T extends GeoPoint> {
@@ -48,7 +48,7 @@ export class GeoKDTree<T extends GeoPoint> {
 
     const search = (node: KDNode<T> | null) => {
       if (!node) return;
-      const dist = haversineKm(lat, lon, node.point.latitude, node.point.longitude);
+      const dist = Math.round(haversineKm(lat, lon, node.point.latitude, node.point.longitude) * 10) / 10;
       best.push({ point: node.point, distanceKm: dist });
       best.sort((a, b) => a.distanceKm - b.distanceKm);
       if (best.length > k) best.pop();
@@ -58,7 +58,8 @@ export class GeoKDTree<T extends GeoPoint> {
       const far = diff < 0 ? node.right : node.left;
 
       search(near);
-      if (best.length < k || Math.abs(diff) * 111 < best[best.length - 1].distanceKm) {
+      const kmPerDegree = node.axis === 0 ? 111 : 111 * Math.cos((lat * Math.PI) / 180);
+      if (best.length < k || Math.abs(diff) * kmPerDegree < best[best.length - 1].distanceKm + 0.1) {
         search(far);
       }
     };

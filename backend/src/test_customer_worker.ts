@@ -5,6 +5,8 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { buildServer } from './server.js';
 
+const DAY = (() => { const d = new Date(); d.setDate(d.getDate() + 1);
+  return `${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]}, ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]} ${d.getDate()}`; })();
 /**
  * End-to-end customer <-> worker flow against the real backend:
  * role auth, authenticated sockets, scheduled negotiation, server deadline
@@ -163,7 +165,7 @@ async function run() {
       location: 'Gulberg III, Lahore',
       latitude: 31.512,
       longitude: 74.352,
-      slotDay: 'Saturday, Dec 19',
+      slotDay: DAY,
       slotFrom: '4:00 PM',
       slotTo: '5:00 PM',
       description: 'Sink pipe leaking',
@@ -215,7 +217,7 @@ async function run() {
       (e) => e.type === 'booking:update' && e.actor === 'worker' && e.event === 'counter_offer',
       'customer receives worker counter',
     );
-    await call('POST', `/api/bookings/${bk.id}/counter`, custToken, { pricePkr: 1800 });
+    await call('POST', `/api/bookings/${bk.id}/counter`, custToken, { pricePkr: 1900 });
     await workerWs.waitFor(
       (e) => e.type === 'booking:update' && e.actor === 'customer' && e.event === 'counter_offer',
       'worker receives customer counter',
@@ -223,7 +225,7 @@ async function run() {
     const agreed = await call('POST', `/api/worker/bookings/${bk.id}/event`, workerToken, {
       event: 'price_agreed',
       pricePkr: 1900,
-      day: 'Saturday, Dec 19',
+      day: DAY,
       from: '5:00 PM',
       to: '6:00 PM',
     });
@@ -233,7 +235,7 @@ async function run() {
     // --- Two-way time: refuse -> propose -> worker refuses -> propose -> worker accepts ---
     await call('POST', `/api/bookings/${bk.id}/refuse-time`, custToken);
     await call('POST', `/api/bookings/${bk.id}/propose-time`, custToken, {
-      day: 'Saturday, Dec 19',
+      day: DAY,
       from: '6:00 PM',
       to: '7:00 PM',
     });
@@ -241,7 +243,7 @@ async function run() {
     await call('POST', `/api/worker/bookings/${bk.id}/event`, workerToken, { event: 'refuse_time' });
     await custWs.waitFor((e) => e.actor === 'worker' && e.event === 'refuse_time', 'customer receives worker time refusal');
     await call('POST', `/api/bookings/${bk.id}/propose-time`, custToken, {
-      day: 'Saturday, Dec 19',
+      day: DAY,
       from: '7:00 PM',
       to: '8:00 PM',
     });
@@ -292,10 +294,11 @@ async function run() {
     const missBk = (
       await call('POST', '/api/bookings', custToken, { ...bookingBody, description: 'Tap leaking' })
     ).json as { id: string };
+    await call('POST', `/api/bookings/${missBk.id}/counter`, custToken, { pricePkr: 2000 });
     await call('POST', `/api/worker/bookings/${missBk.id}/event`, workerToken, {
       event: 'price_agreed',
       pricePkr: 2000,
-      day: 'Saturday, Dec 19',
+      day: DAY,
       from: '5:00 PM',
       to: '6:00 PM',
     });
@@ -316,7 +319,7 @@ async function run() {
       location: 'Gulberg III, Lahore',
       latitude: 31.512,
       longitude: 74.352,
-      slotDay: 'Saturday, Dec 19',
+      slotDay: DAY,
       slotFrom: '4:00 PM',
       slotTo: '5:00 PM',
       description: 'Burst pipe, urgent',
@@ -364,12 +367,12 @@ async function run() {
     assert.deepStrictEqual(mondaySlots.json, []);
 
     const support = await call('POST', '/api/worker/support', workerToken, {
-      category: 'Payments',
+      category: 'Payment & earnings',
       details: 'Earnings question',
     });
     assert.strictEqual(support.status, 201);
     assert.strictEqual(
-      (await call('POST', '/api/worker/support', workerToken, { category: 'Payments', details: 'again' })).status,
+      (await call('POST', '/api/worker/support', workerToken, { category: 'Payment & earnings', details: 'again' })).status,
       409,
     );
     const supportId = (support.json as { id: string }).id;

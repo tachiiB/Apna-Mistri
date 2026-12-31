@@ -5,6 +5,8 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { buildServer } from './server.js';
 
+const DAY = (() => { const d = new Date(); d.setDate(d.getDate() + 1);
+  return `${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]}, ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]} ${d.getDate()}`; })();
 /** Scripted worker + admin actions must reach the customer as real WebSocket events. */
 async function run() {
   const tmpDb = path.join(os.tmpdir(), `test-am-integration-${Date.now()}.db`);
@@ -52,7 +54,7 @@ async function run() {
 
     const bk = (await (await post('/api/bookings', {
       workerId: 'usman-ahmed', category: 'Plumber', mode: 'scheduled',
-      location: 'Gulberg III, Lahore', slotDay: 'Saturday, Dec 19', slotFrom: '4:00 PM', slotTo: '5:00 PM',
+      location: 'Gulberg III, Lahore', slotDay: DAY, slotFrom: '4:00 PM', slotTo: '5:00 PM',
       description: 'Sink pipe leaking',
     })).json()) as { id: string; status: string };
     assert.strictEqual(bk.status, 'waiting');
@@ -65,7 +67,7 @@ async function run() {
     assert.strictEqual(counter.status, 'negotiating');
     await post(`/api/bookings/${bk.id}/counter`, { pricePkr: 1900 });
     const agreed = (await (await workerEvent(bk.id, {
-      event: 'price_agreed', pricePkr: 1900, day: 'Saturday, Dec 19', from: '5:00 PM', to: '6:00 PM',
+      event: 'price_agreed', pricePkr: 1900, day: DAY, from: '5:00 PM', to: '6:00 PM',
     })).json()) as { status: string; agreed_price_pkr: number; proposed_from: string };
     assert.strictEqual(agreed.status, 'timePending');
     assert.strictEqual(agreed.agreed_price_pkr, 1900);
@@ -75,9 +77,9 @@ async function run() {
     const refused = (await (await post(`/api/bookings/${bk.id}/refuse-time`)).json()) as { not_yet_count: number; deadline_at: number };
     assert.strictEqual(refused.not_yet_count, 1);
     assert.ok(refused.deadline_at > Date.now());
-    await post(`/api/bookings/${bk.id}/propose-time`, { day: 'Saturday, Dec 19', from: '6:00 PM', to: '7:00 PM' });
+    await post(`/api/bookings/${bk.id}/propose-time`, { day: DAY, from: '6:00 PM', to: '7:00 PM' });
     await workerEvent(bk.id, { event: 'refuse_time' });
-    await post(`/api/bookings/${bk.id}/propose-time`, { day: 'Saturday, Dec 19', from: '7:00 PM', to: '8:00 PM' });
+    await post(`/api/bookings/${bk.id}/propose-time`, { day: DAY, from: '7:00 PM', to: '8:00 PM' });
     const confirmed = (await (await workerEvent(bk.id, { event: 'accept_time' })).json()) as { status: string; slot_from: string };
     assert.strictEqual(confirmed.status, 'confirmed');
     assert.strictEqual(confirmed.slot_from, '7:00 PM');

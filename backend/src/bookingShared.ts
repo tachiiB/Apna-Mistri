@@ -4,6 +4,10 @@ import { GeoKDTree } from './kdtree.js';
 
 export const NEW_TIME_LIMIT_MS = 2 * 60 * 1000;
 export const MAX_MISSED_REPLIES = 3;
+export const MIN_COUNTER_PKR = 300;
+export const CATEGORIES = ['Plumber','Electrician','Carpenter','Painter','AC Technician','Mason','Repair & Maintenance'];
+export const validPrice = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= MIN_COUNTER_PKR;
 
 export type BookingRow = Record<string, unknown> & {
   id: string;
@@ -89,6 +93,57 @@ export function applyWorkerEvent(
   if (!event) return { status: 400, body: { error: 'event is required' } };
 
   const isOpenUrgent = bk.worker_id === null && bk.mode === 'urgent';
+  const closed = bk.status === 'declined' || bk.status === 'ended' || bk.job_stage === 'completed';
+  if (closed) return { status: 409, body: { error: 'This booking is closed.' } };
+  // Validate payloads BEFORE claiming an open urgent booking.
+  if ((event === 'counter_offer' || (event === 'interested' && pricePkr !== undefined)) && !validPrice(pricePkr)) {
+    return { status: 400, body: { error: `pricePkr must be a whole amount of at least Rs. ${MIN_COUNTER_PKR}` } };
+  }
+  if (event === 'price_agreed') {
+    const customerOffer = bk.customer_offer_pkr as number | null;
+    if (!customerOffer) return { status: 409, body: { error: 'No customer offer to agree to.' } };
+    if (pricePkr !== undefined && pricePkr !== customerOffer) {
+      return { status: 400, body: { error: 'price_agreed must match the customer offer; use counter_offer for another price.' } };
+    }
+  }
+  if (event === 'send_time' && (!day || !from || !to)) {
+    return { status: 400, body: { error: 'day, from, to are required' } };
+  }
+  if (event === 'location' && (typeof latitude !== 'number' || typeof longitude !== 'number' ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)) {
+    return { status: 400, body: { error: 'Valid latitude and longitude are required' } };
+  }
+  // State guards: price first, then time; job steps in order.
+  const st = bk.status, stage = bk.job_stage;
+  const guard: Record<string, boolean> = {
+    interested: st === 'waiting' || st === 'negotiating',
+    accept: st === 'waiting' || st === 'negotiating',
+    claim: st === 'waiting' || st === 'negotiating',
+    declined: st !== 'confirmed',
+    counter_offer: st === 'waiting' || st === 'negotiating',
+    price_agreed: st === 'waiting' || st === 'negotiating',
+    send_time: st === 'timePending' && bk.agreed_price_pkr != null,
+    accept_time: st === 'timePending' && bk.proposed_by === 'customer' && bk.agreed_price_pkr != null,
+    refuse_time: st === 'timePending' && bk.proposed_by === 'customer',
+    departed: st === 'confirmed' && stage === 'confirmed',
+    arrived: st === 'confirmed' && stage === 'departed',
+    request_start: st === 'confirmed' && stage === 'arrived',
+    request_completion: st === 'confirmed' && stage === 'inProgress',
+    location: st === 'confirmed' && ['departed','arrived','inProgress'].includes(stage),
+  };
+  if (event in guard && !guard[event]) {
+    return { status: 409, body: { error: `Cannot ${event} while booking is ${st}/${stage}.` } };
+  }
+  // Open-urgent claim eligibility: notified, same category, available, approved.
+  if (bk.worker_id === null && event !== 'declined') {
+    const w = db.prepare('SELECT category, verified, status, available FROM workers WHERE id = ?')
+      .get(workerId) as { category: string; verified: number; status: string; available: number } | undefined;
+    const notified = db.prepare('SELECT 1 FROM urgent_notifications WHERE booking_id = ? AND worker_id = ?')
+      .get(bookingId, workerId);
+    if (!w || w.verified !== 1 || w.status !== 'approved' || w.available !== 1 || w.category !== bk.category || !notified) {
+      return { status: 403, body: { error: 'Only notified, available workers of this category can claim this urgent booking.' } };
+    }
+  }
   if (bk.worker_id !== null && bk.worker_id !== workerId) {
     return {
       status: 409,
@@ -128,29 +183,36 @@ export function applyWorkerEvent(
   const id = bookingId;
   if (event === 'interested' || event === 'accept' || event === 'claim') {
     // Interested without a price means the worker's own listed offer, never the ML estimate.
-    db.prepare(
-      `UPDATE bookings SET status = 'negotiating', last_offer_from = 'worker',
-           worker_offer_pkr = COALESCE(?, worker_offer_pkr,
-             (SELECT offer_pkr FROM workers WHERE id = ?)) WHERE id = ?`,
-    ).run(pricePkr ?? null, workerId, id);
+    // Interested alone is not an offer: the worker sends their own price next.
+    // (Previously the listed offer was auto-sent, blocking the opening offer.)
+    if (pricePkr !== undefined) {
+      db.prepare(`UPDATE bookings SET status = 'negotiating', last_offer_from = 'worker', worker_offer_pkr = ? WHERE id = ?`)
+        .run(pricePkr!, id);
+    } else {
+      db.prepare(`UPDATE bookings SET status = 'negotiating' WHERE id = ?`).run(id);
+    }
   } else if (event === 'declined') {
     db.prepare(`UPDATE bookings SET status = 'declined', deadline_at = NULL WHERE id = ?`).run(id);
   } else if (event === 'counter_offer') {
-    if (!pricePkr || pricePkr <= 0) return { status: 400, body: { error: 'Valid pricePkr required' } };
-    db.prepare(`UPDATE bookings SET status = 'negotiating', worker_offer_pkr = ?, last_offer_from = 'worker' WHERE id = ?`).run(pricePkr, id);
+    db.prepare(`UPDATE bookings SET status = 'negotiating', worker_offer_pkr = ?, last_offer_from = 'worker' WHERE id = ?`).run(pricePkr!, id);
   } else if (event === 'price_agreed') {
-    db.prepare(
-      `UPDATE bookings SET status = 'timePending',
-           agreed_price_pkr = COALESCE(?, customer_offer_pkr, worker_offer_pkr),
-           proposed_day = COALESCE(?, slot_day), proposed_from = COALESCE(?, slot_from),
-           proposed_to = COALESCE(?, slot_to), proposed_by = 'worker', deadline_at = ?
-       WHERE id = ?`,
-    ).run(pricePkr ?? null, day ?? null, from ?? null, to ?? null, Date.now() + NEW_TIME_LIMIT_MS, id);
+    if (bk.mode === 'urgent') {
+      // Urgent: no time talk; agreeing the price confirms the booking.
+      db.prepare(`UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
+             agreed_price_pkr = customer_offer_pkr, deadline_at = NULL WHERE id = ?`).run(id);
+    } else {
+      db.prepare(
+        `UPDATE bookings SET status = 'timePending',
+             agreed_price_pkr = customer_offer_pkr,
+             proposed_day = COALESCE(?, slot_day), proposed_from = COALESCE(?, slot_from),
+             proposed_to = COALESCE(?, slot_to), proposed_by = 'worker', deadline_at = NULL
+         WHERE id = ?`,
+      ).run(day ?? null, from ?? null, to ?? null, id);
+    }
   } else if (event === 'send_time') {
-    if (!day || !from || !to) return { status: 400, body: { error: 'day, from, to are required' } };
     db.prepare(
       `UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'worker', deadline_at = NULL WHERE id = ?`,
-    ).run(day, from, to, id);
+    ).run(day!, from!, to!, id);
   } else if (event === 'accept_time') {
     db.prepare(
       `UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
@@ -190,12 +252,9 @@ export function applyWorkerEvent(
     pushBooking(hub, updated, event, 'worker');
     return { status: 200, body: updated };
   } else if (event === 'location') {
-    if (typeof latitude !== 'number' || typeof longitude !== 'number') {
-      return { status: 400, body: { error: 'latitude and longitude are required' } };
-    }
     db.prepare('UPDATE bookings SET worker_latitude = ?, worker_longitude = ? WHERE id = ?').run(
-      latitude,
-      longitude,
+      latitude!,
+      longitude!,
       id,
     );
     const updated = getBooking(db, id)!;

@@ -5,6 +5,8 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { buildServer } from './server.js';
 
+const DAY = (() => { const d = new Date(); d.setDate(d.getDate() + 1);
+  return `${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]}, ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]} ${d.getDate()}`; })();
 async function runStep2Tests() {
   const tmpDb = path.join(os.tmpdir(), `test-am-step2-${Date.now()}.db`);
   const { server, db } = buildServer(tmpDb);
@@ -53,7 +55,7 @@ async function runStep2Tests() {
         category: 'Plumber',
         mode: 'scheduled',
         location: 'Gulberg III, Lahore',
-        slotDay: 'Saturday, Dec 19',
+        slotDay: DAY,
         slotFrom: '4:00 PM',
         slotTo: '5:00 PM',
         description: 'Sink pipe leaking',
@@ -70,16 +72,18 @@ async function runStep2Tests() {
       headers,
       body: JSON.stringify({ pricePkr: 2000 }),
     });
-    await workerEvent(bk.id, { event: 'price_agreed', pricePkr: 2200 });
+    await workerEvent(bk.id, { event: 'price_agreed', pricePkr: 2000 });
     const confRes = await fetch(`${base}/api/bookings/${bk.id}/accept-time`, { method: 'POST', headers });
     const conf = (await confRes.json()) as { status: string; agreed_price_pkr: number };
     assert.strictEqual(conf.status, 'confirmed');
-    assert.strictEqual(conf.agreed_price_pkr, 2200);
+    assert.strictEqual(conf.agreed_price_pkr, 2000);
 
     // 4. Job Lifecycle -> confirm-start -> confirm-complete -> rate 5 stars
     await workerEvent(bk.id, { event: 'departed' });
     await workerEvent(bk.id, { event: 'arrived' });
+    await workerEvent(bk.id, { event: 'request_start' });
     await fetch(`${base}/api/bookings/${bk.id}/confirm-start`, { method: 'POST', headers });
+    await fetch(`${base}/api/bookings/${bk.id}/messages`, { method: 'POST', headers, body: JSON.stringify({ sender: 'customer', text: 'Bhai gate par aa jayein' }) });
     await workerEvent(bk.id, { event: 'request_completion' });
     await fetch(`${base}/api/bookings/${bk.id}/confirm-complete`, { method: 'POST', headers });
 
@@ -104,13 +108,13 @@ async function runStep2Tests() {
       headers,
       body: JSON.stringify({ sender: 'customer', text: 'Bhai gate par aa jayein' }),
     });
-    assert.strictEqual(msgRes.status, 201);
+    assert.strictEqual(msgRes.status, 409); // chat closes on completion
 
     // 6. Support query + duplicate category refused; Admin accept is not a customer action
     const sup1 = await fetch(`${base}/api/support`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ category: 'Pricing', details: 'Overcharged' }),
+      body: JSON.stringify({ category: 'Price & payment', details: 'Overcharged' }),
     });
     assert.strictEqual(sup1.status, 201);
     const supData = (await sup1.json()) as { id: string };
@@ -118,7 +122,7 @@ async function runStep2Tests() {
     const supDup = await fetch(`${base}/api/support`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ category: 'Pricing', details: 'Second try' }),
+      body: JSON.stringify({ category: 'Price & payment', details: 'Second try' }),
     });
     assert.strictEqual(supDup.status, 409);
 

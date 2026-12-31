@@ -5,7 +5,9 @@ import { AuthedRequest, requireAuth } from './auth.js';
 import { estimateFairPrice } from '../priceModel.js';
 import { WsHub } from '../ws.js';
 import {
+  CATEGORIES,
   MAX_MISSED_REPLIES,
+  validPrice,
   NEW_TIME_LIMIT_MS,
   getBooking,
   notifyUrgentWorkers,
@@ -87,6 +89,15 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: 'Missing required booking fields.' });
       return;
     }
+    if (!CATEGORIES.includes(category)) {
+      res.status(400).json({ error: 'Unknown service category.' });
+      return;
+    }
+    const slotError = validateSlot(slotDay, slotFrom, slotTo, mode === 'urgent');
+    if (slotError) {
+      res.status(400).json({ error: slotError });
+      return;
+    }
     const isUrgent = mode === 'urgent';
     if (!workerId && !isUrgent) {
       res.status(400).json({ error: 'workerId is required for a scheduled booking.' });
@@ -94,9 +105,9 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
     }
     if (workerId) {
       const worker = db
-        .prepare('SELECT id, verified, status FROM workers WHERE id = ?')
-        .get(workerId) as { id: string; verified: number; status: string } | undefined;
-      if (!worker || worker.verified !== 1 || worker.status !== 'approved') {
+        .prepare('SELECT id, verified, status, category FROM workers WHERE id = ?')
+        .get(workerId) as { id: string; verified: number; status: string; category: string } | undefined;
+      if (!worker || worker.verified !== 1 || worker.status !== 'approved' || worker.category !== category) {
         res.status(404).json({ error: 'Verified worker not found.' });
         return;
       }
@@ -163,12 +174,17 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   // Customer sends price counteroffer
   router.post('/:id/counter', (req: AuthedRequest, res) => {
     const { pricePkr } = req.body as { pricePkr?: number };
-    if (!ownBooking(req)) {
+    const bk0 = ownBooking(req);
+    if (!bk0) {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if (!pricePkr || pricePkr <= 0) {
-      res.status(400).json({ error: 'Valid pricePkr required' });
+    if (!validPrice(pricePkr)) {
+      res.status(400).json({ error: 'pricePkr must be a whole amount of at least Rs. 300' });
+      return;
+    }
+    if (bk0.status !== 'waiting' && bk0.status !== 'negotiating') {
+      res.status(409).json({ error: `Cannot counter while booking is ${bk0.status}.` });
       return;
     }
     db.prepare(`UPDATE bookings SET customer_offer_pkr = ?, status = 'negotiating', last_offer_from = 'customer' WHERE id = ?`).run(
@@ -182,14 +198,23 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
 
   // Customer accepts the worker's price; the worker sends a time next
   router.post('/:id/accept-offer', (req: AuthedRequest, res) => {
-    if (!ownBooking(req)) {
+    const bk = ownBooking(req);
+    if (!bk) {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    db.prepare(
-      `UPDATE bookings SET status = 'timePending',
-           agreed_price_pkr = COALESCE(worker_offer_pkr, customer_offer_pkr) WHERE id = ?`,
-    ).run(String(req.params.id));
+    if ((bk.status !== 'waiting' && bk.status !== 'negotiating') || !bk.worker_offer_pkr) {
+      res.status(409).json({ error: 'No worker offer to accept.' });
+      return;
+    }
+    if (bk.mode === 'urgent') {
+      db.prepare(`UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
+             agreed_price_pkr = worker_offer_pkr, deadline_at = NULL WHERE id = ?`).run(bk.id);
+    } else {
+      db.prepare(
+        `UPDATE bookings SET status = 'timePending', agreed_price_pkr = worker_offer_pkr WHERE id = ?`,
+      ).run(bk.id);
+    }
     const updated = getBooking(db, String(req.params.id))!;
     pushBooking(hub, updated, 'accept_offer', 'customer');
     res.json(updated);
@@ -205,16 +230,28 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       return;
     }
     if (missed) {
-      res.json(reportMissed(db, hub, bk));
+      // Legacy bypass removed: a miss must go through /missed-time deadline check.
+      res.status(400).json({ error: 'Use /missed-time to report a missed deadline.' });
+      return;
+    }
+    if (bk.status !== 'timePending' || !bk.agreed_price_pkr) {
+      res.status(409).json({ error: 'Agree the price before proposing a time.' });
       return;
     }
     if (!day || !from || !to) {
       res.status(400).json({ error: 'day, from, to are required' });
       return;
     }
+    const slotError = validateSlot(day, from, to, false);
+    if (slotError) {
+      res.status(400).json({ error: slotError });
+      return;
+    }
+    // Deadline is for the worker to answer; the customer's own 2-minute
+    // countdown starts on refuse-time, not here.
     db.prepare(
-      `UPDATE bookings SET proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'customer', status = 'timePending', deadline_at = ? WHERE id = ?`,
-    ).run(day, from, to, Date.now() + NEW_TIME_LIMIT_MS, String(req.params.id));
+      `UPDATE bookings SET proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'customer', status = 'timePending', deadline_at = NULL WHERE id = ?`,
+    ).run(day, from, to, String(req.params.id));
     const updated = getBooking(db, String(req.params.id))!;
     pushBooking(hub, updated, 'propose_time', 'customer');
     res.json(updated);
@@ -229,7 +266,11 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       return;
     }
     const deadline = typeof bk.deadline_at === 'number' ? bk.deadline_at : null;
-    if (deadline !== null && deadline > Date.now() + 5000) {
+    if (bk.status !== 'timePending' || deadline === null) {
+      res.status(409).json({ error: 'No running deadline on this booking.' });
+      return;
+    }
+    if (deadline > Date.now() + 5000) {
       res.status(409).json({ error: 'The deadline has not run out yet.', deadline_at: deadline });
       return;
     }
@@ -238,7 +279,12 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
 
   // Customer answers "Not yet" to the worker's time: 2-minute countdown to propose another
   router.post('/:id/refuse-time', (req: AuthedRequest, res) => {
-    if (!ownBooking(req)) {
+    const bkR = ownBooking(req);
+    if (!bkR || bkR.status !== 'timePending' || bkR.proposed_by !== 'worker') {
+      res.status(409).json({ error: 'No worker time to refuse.' });
+      return;
+    }
+    if (false) {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
@@ -253,7 +299,12 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
 
   // Customer accepts proposed time -> confirmed
   router.post('/:id/accept-time', (req: AuthedRequest, res) => {
-    if (!ownBooking(req)) {
+    const bkA = ownBooking(req);
+    if (!bkA || bkA.status !== 'timePending' || !bkA.agreed_price_pkr) {
+      res.status(409).json({ error: 'Agree the price and a proposed time before confirming.' });
+      return;
+    }
+    if (false) {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
@@ -275,7 +326,12 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
 
   // Customer ends price talk
   router.post('/:id/end-negotiation', (req: AuthedRequest, res) => {
-    if (!ownBooking(req)) {
+    const bkE = ownBooking(req);
+    if (!bkE || !['waiting', 'negotiating', 'timePending'].includes(bkE.status)) {
+      res.status(409).json({ error: 'This booking can no longer be ended.' });
+      return;
+    }
+    if (false) {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
@@ -299,6 +355,10 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
+    if (bk.status !== 'confirmed' || !bk.start_requested) {
+      res.status(409).json({ error: 'The worker has not asked to start yet.' });
+      return;
+    }
     db.prepare(`UPDATE bookings SET job_stage = 'inProgress', start_requested = 0, started_at_ms = COALESCE(started_at_ms, ?) WHERE id = ?`).run(Date.now(), bk.id);
     const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'confirm_start', 'customer', 'job:event', {
@@ -309,12 +369,30 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
     res.json(updated);
   });
 
+  // Customer answers "Not yet" to a start request: worker is told, can re-ask.
+  router.post('/:id/refuse-start', (req: AuthedRequest, res) => {
+    const bk = ownBooking(req);
+    if (!bk || bk.status !== 'confirmed' || !bk.start_requested) {
+      res.status(409).json({ error: 'No start request to refuse.' });
+      return;
+    }
+    db.prepare(`UPDATE bookings SET start_requested = 0, job_stage = 'arrived' WHERE id = ?`).run(bk.id);
+    const updated = getBooking(db, bk.id)!;
+    pushBooking(hub, updated, 'refuse_start', 'customer', 'job:event', { bookingId: bk.id, stage: 'arrived' });
+    pushBooking(hub, updated, 'refuse_start', 'customer');
+    res.json(updated);
+  });
+
   // Customer confirms completion -> completed. Idempotent: earnings are
   // credited on the first transition only, repeats change nothing.
   router.post('/:id/confirm-complete', (req: AuthedRequest, res) => {
     const bk = ownBooking(req);
     if (!bk) {
       res.status(404).json({ error: 'Booking not found' });
+      return;
+    }
+    if (bk.job_stage !== 'completionRequested' && bk.job_stage !== 'completed') {
+      res.status(409).json({ error: 'The worker has not asked for completion yet.' });
       return;
     }
     const done = db.prepare(
@@ -338,7 +416,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   // Save 1-5 star rating once per completed job
   router.post('/:id/rate', (req: AuthedRequest, res) => {
     const { stars, comment } = req.body as { stars?: number; comment?: string };
-    if (!stars || stars < 1 || stars > 5) {
+    if (!stars || !Number.isInteger(stars) || stars < 1 || stars > 5) {
       res.status(400).json({ error: 'stars must be between 1 and 5' });
       return;
     }
@@ -387,6 +465,14 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: 'text or photoUrl is required' });
       return;
     }
+    if (photoUrl && !isValidPhoto(photoUrl)) {
+      res.status(400).json({ error: 'photoUrl must be a JPEG/PNG/WebP data URL under 2.5M characters.' });
+      return;
+    }
+    if (bk.status === 'declined' || bk.status === 'ended' || bk.job_stage === 'completed') {
+      res.status(409).json({ error: 'Chat is closed for this booking.' });
+      return;
+    }
     const cur = db
       .prepare('INSERT INTO messages (booking_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(bk.id, 'customer', text?.trim() || '', photoUrl || '', new Date().toISOString());
@@ -410,4 +496,33 @@ function reportMissed(db: DatabaseSync, hub: WsHub, bk: BookingRow): BookingRow 
   const updated = getBooking(db, bk.id)!;
   pushBooking(hub, updated, 'missed_time', 'customer');
   return updated;
+}
+
+const WEEKDAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+export function parseClock(t: string): number | null {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*(AM|PM)\s*$/i.exec(t || '');
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h < 1 || h > 12 || min > 59) return null;
+  return ((h % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + min;
+}
+/** Scheduled slots: today..+6 days, 6 AM-10 PM, from<to. Urgent: Today/Tomorrow windows. */
+export function validateSlot(day: string, from: string, to: string, urgent: boolean): string | null {
+  const f = parseClock(from), t = parseClock(to);
+  if (f === null || t === null) return 'Slot times must look like "4:00 PM".';
+  if (urgent) {
+    if (day !== 'Today' && day !== 'Tomorrow' && !/^\w+, \w{3} \d{1,2}$/.test(day)) return 'Unknown urgent day.';
+    return null;
+  }
+  if (f < 6 * 60 || t > 22 * 60 || f >= t) return 'Scheduled slots run 6:00 AM-10:00 PM, start before end.';
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() + i);
+    return `${WEEKDAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}`;
+  });
+  if (!days.includes(day)) return 'Scheduled bookings run today and the next 6 days.';
+  return null;
+}
+export function isValidPhoto(v: string): boolean {
+  return v.length <= 2_500_000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=\s]+$/.test(v);
 }

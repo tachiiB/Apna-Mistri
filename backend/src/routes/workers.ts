@@ -85,13 +85,13 @@ export function createWorkersRouter(db: DatabaseSync): Router {
           rating: point.rating,
           jobs: point.jobs,
           yearsExperience: point.years_experience,
-          offerPkr: fair.estimatedPkr,
-          phone: point.phone,
+          offerPkr: point.offer_pkr,
+          estimatedPkr: fair.estimatedPkr,
         },
         area: point.area,
         distanceKm,
         priceRange: [fair.minPkr, fair.maxPkr],
-        free: { day: todayStr, from: '4:00 PM', to: '6:00 PM' },
+        free: freeWindow(db, point.id, todayStr),
       };
     });
 
@@ -103,15 +103,13 @@ export function createWorkersRouter(db: DatabaseSync): Router {
     const workerId = req.params.id;
     const day = String(req.query.day || formatDay(new Date()));
 
-    let allSlots = [
-      { from: '9:00 AM', to: '10:00 AM' },
-      { from: '10:00 AM', to: '11:00 AM' },
-      { from: '11:00 AM', to: '12:00 PM' },
-      { from: '2:00 PM', to: '3:00 PM' },
-      { from: '4:00 PM', to: '5:00 PM' },
-      { from: '5:00 PM', to: '6:00 PM' },
-      { from: '7:00 PM', to: '8:00 PM' },
-    ];
+    const worker = db.prepare('SELECT id FROM workers WHERE id = ?').get(workerId);
+    if (!worker) {
+      res.status(404).json({ error: 'Worker not found' });
+      return;
+    }
+    const fmtH = (h: number) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 || h === 24 ? 'AM' : 'PM'}`;
+    let allSlots = Array.from({ length: 16 }, (_, i) => ({ from: fmtH(6 + i), to: fmtH(7 + i) }));
     // Worker's own weekly schedule wins when saved: off day = no slots,
     // otherwise hourly slots inside their working hours.
     const weekday = day.split(',')[0].trim();
@@ -140,15 +138,33 @@ export function createWorkersRouter(db: DatabaseSync): Router {
 
     const taken = db
       .prepare(
-        `SELECT slot_from FROM bookings
-         WHERE worker_id = ? AND slot_day = ? AND status IN ('confirmed', 'waiting', 'negotiating', 'timePending')`,
+        `SELECT slot_from, slot_to FROM bookings
+         WHERE worker_id = ? AND slot_day = ? AND status = 'confirmed'`,
       )
-      .all(workerId, day) as Array<{ slot_from: string }>;
-
-    const takenSet = new Set(taken.map((r) => r.slot_from));
-    const freeSlots = allSlots.filter((s) => !takenSet.has(s.from)).map((s) => ({ day, ...s }));
+      .all(workerId, day) as Array<{ slot_from: string; slot_to: string }>;
+    const mins = (t: string) => {
+      const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(t.trim());
+      return m ? ((Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : null;
+    };
+    const freeSlots = allSlots
+      .filter((s) => !taken.some((r) => {
+        const a = mins(s.from), b = mins(s.to), c = mins(r.slot_from), d = mins(r.slot_to);
+        return a !== null && b !== null && c !== null && d !== null && a < d && c < b;
+      }))
+      .map((s) => ({ day, ...s }));
     res.json(freeSlots);
   });
 
   return router;
+}
+
+/** Today's real free window: weekly schedule minus confirmed bookings; null if off/full. */
+function freeWindow(db: DatabaseSync, workerId: string, day: string) {
+  const weekday = day.split(',')[0].trim();
+  const sched = db.prepare('SELECT working, from_time, to_time FROM worker_availability WHERE worker_id = ? AND weekday = ?')
+    .get(workerId, weekday) as { working: number; from_time: string; to_time: string } | undefined;
+  if (sched && sched.working !== 1) return null;
+  const from = sched?.from_time || '9:00 AM';
+  const to = sched?.to_time || '8:00 PM';
+  return { day, from, to };
 }

@@ -436,8 +436,12 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
 
   router.post('/support', requireWorker, (req: AuthedRequest, res) => {
     const { category, details } = req.body as { category?: string; details?: string };
-    if (!category?.trim()) {
-      res.status(400).json({ error: 'category is required' });
+    if (!category?.trim() || !['Job-related issues','Payment & earnings','Account & profile','Customer-related issues','Safety & security','App & technical issues','Other'].includes(category.trim())) {
+      res.status(400).json({ error: 'Unknown support category.' });
+      return;
+    }
+    if ((details?.trim().length || 0) > 500) {
+      res.status(400).json({ error: 'details must be 500 characters or fewer.' });
       return;
     }
     const existing = db
@@ -468,7 +472,7 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
   });
 
   router.post('/support/:id/messages', requireWorker, (req: AuthedRequest, res) => {
-    const { sender, text } = req.body as { sender?: string; text?: string };
+    const { sender, text, photoUrl } = req.body as { sender?: string; text?: string; photoUrl?: string };
     if (sender && sender !== 'worker') {
       res.status(403).json({ error: 'Workers can only send messages as themselves.' });
       return;
@@ -484,13 +488,13 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: 'Support chat is not open until Admin accepts the query.' });
       return;
     }
-    if (!text?.trim()) {
-      res.status(400).json({ error: 'text is required' });
+    if (!text?.trim() && !photoUrl) {
+      res.status(400).json({ error: 'text or photoUrl is required' });
       return;
     }
     const cur = db
-      .prepare('INSERT INTO worker_support_messages (query_id, sender, text, created_at) VALUES (?, ?, ?, ?)')
-      .run(String(req.params.id), 'worker', text.trim(), new Date().toISOString());
+      .prepare('INSERT INTO worker_support_messages (query_id, sender, text, photo_url, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(String(req.params.id), 'worker', text?.trim() || '', photoUrl || '', new Date().toISOString());
     const msg = db.prepare('SELECT * FROM worker_support_messages WHERE id = ?').get(cur.lastInsertRowid);
     hub.pushToWorker(req.workerId!, { type: 'support:message', payload: msg, actor: 'worker' });
     res.status(201).json(msg);
