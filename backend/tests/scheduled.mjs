@@ -186,13 +186,14 @@ try {
   assert.equal(store.read(second).agreedPricePkr, 2100);
   assert.equal(store.read(second).status, 'timePending');
 
-  await bookingsApi.proposeTime(second, later);
-  assert.equal(await bookingsApi.acceptTime(second, { workerId, pricePkr: 2100, ...later }), false);
+  // The first job now occupies "later". Negotiate the original adjacent hour instead.
+  await bookingsApi.proposeTime(second, slot);
+  assert.equal(await bookingsApi.acceptTime(second, { workerId, pricePkr: 2100, ...slot }), false);
   const proposed = (await loadCustomerData()).bookings.find(b => b.id === second);
   assert.equal(proposed.proposal, null, 'cannot accept your own proposal after restart');
   store.patch(second, proposed);
   flow.applyWorkerEvent(await workerEvent(second, 'accept_time'));
-  assert.deepEqual(store.read(second).slot, later);
+  assert.deepEqual(store.read(second).slot, slot);
   assert.equal(store.read(second).status, 'confirmed');
 
   const third = await request('third');

@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { scheduleFree } from '../bookingShared.js';
 import { WsHub } from '../ws.js';
 import { BOOKING_WORKER_FIELDS, isValidPhoto } from './bookings.js';
 
@@ -346,17 +347,23 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     res.json({ data: mapBooking(r) });
   });
   router.patch('/bookings/:id', write, (req: AdminReq, res) => {
-    const r = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id)) as any;
-    if (!r) return err(res, 404, 'Booking not found.');
     const b = req.body || {};
-    const current = adminBookingStatus(r);
-    db.exec('BEGIN');
+    let r;
+    db.exec('BEGIN IMMEDIATE');
     try {
+      r = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id)) as any;
+      if (!r) { db.exec('ROLLBACK'); return err(res, 404, 'Booking not found.'); }
+      const current = adminBookingStatus(r);
       if (b.workerId !== undefined && b.workerId !== r.worker_id) {
         if (['completed', 'cancelled', 'declined'].includes(current)) { db.exec('ROLLBACK'); return err(res, 409, 'Closed bookings cannot be reassigned.'); }
         if (b.workerId) {
           const w = db.prepare('SELECT * FROM workers WHERE id = ?').get(String(b.workerId)) as any;
           if (!w || w.verification_status !== 'approved' || w.account_status !== 'active') { db.exec('ROLLBACK'); return err(res, 400, 'Assigned worker must be approved and active.'); }
+          if (r.mode === 'scheduled' && r.status === 'confirmed' && b.status !== 'cancelled' &&
+              !scheduleFree(db, w.id, r.slot_day, r.slot_from, r.slot_to)) {
+            db.exec('ROLLBACK');
+            return err(res, 409, 'Worker already booked at this time.');
+          }
         }
         // A replacement cannot inherit the old worker's GPS or outstanding offer.
         db.prepare(`UPDATE bookings SET worker_id = ?, worker_latitude = NULL, worker_longitude = NULL

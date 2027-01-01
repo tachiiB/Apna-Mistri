@@ -28,6 +28,51 @@ export function getBooking(db: DatabaseSync, id: string): BookingRow | undefined
   return db.prepare('SELECT * FROM bookings WHERE id = ?').get(id) as BookingRow | undefined;
 }
 
+export function parseClock(t: string): number | null {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*(AM|PM)\s*$/i.exec(t || '');
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h < 1 || h > 12 || min > 59) return null;
+  return ((h % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + min;
+}
+
+/** Same half-open intervals as WorkerProvider.findConflict. Urgent jobs have no reserved time. */
+export function scheduleFree(db: DatabaseSync, worker: string, day: string, from: string, to: string) {
+  const start = parseClock(from), end = parseClock(to);
+  if (start === null || end === null || start >= end) return false;
+  const busy = db.prepare(`SELECT slot_from, slot_to FROM bookings
+    WHERE worker_id = ? AND slot_day = ? AND mode = 'scheduled'
+      AND status = 'confirmed' AND job_stage <> 'completed'`).all(worker, day) as
+    { slot_from: string; slot_to: string }[];
+  return busy.every(row => {
+    const a = parseClock(row.slot_from), b = parseClock(row.slot_to);
+    return a !== null && b !== null && (end <= a || start >= b);
+  });
+}
+
+/** Lock before checking the calendar. Both accept paths commit only the proposal they read. */
+export function confirmScheduledTime(db: DatabaseSync, bk: BookingRow): boolean {
+  const { worker_id: worker, proposed_day: day, proposed_from: from, proposed_to: to,
+    proposed_by: by, agreed_price_pkr: price } = bk;
+  if (!worker || typeof day !== 'string' || typeof from !== 'string' || typeof to !== 'string' ||
+      typeof by !== 'string' || typeof price !== 'number') return false;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const ok = scheduleFree(db, worker, day, from, to) && db.prepare(`
+      UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
+        slot_day = proposed_day, slot_from = proposed_from, slot_to = proposed_to
+      WHERE id = ? AND worker_id = ? AND mode = 'scheduled' AND status = 'timePending'
+        AND deadline_at IS NULL AND agreed_price_pkr = ? AND proposed_by = ?
+        AND proposed_day = ? AND proposed_from = ? AND proposed_to = ?
+    `).run(bk.id, worker, price, by, day, from, to).changes === 1;
+    db.exec('COMMIT');
+    return ok;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 /** Every booking event goes to BOTH parties, tagged with who caused it. */
 export function pushBooking(
   hub: WsHub,
@@ -218,13 +263,12 @@ export function applyWorkerEvent(
       `UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'worker', deadline_at = NULL, time_attempt = 0 WHERE id = ?`,
     ).run(day!, from!, to!, id);
   } else if (event === 'accept_time') {
-    db.prepare(
-      `UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
-           agreed_price_pkr = COALESCE(agreed_price_pkr, customer_offer_pkr, worker_offer_pkr),
-           slot_day = COALESCE(proposed_day, slot_day), slot_from = COALESCE(proposed_from, slot_from),
-           slot_to = COALESCE(proposed_to, slot_to), deadline_at = NULL
-       WHERE id = ?`,
-    ).run(id);
+    // Older workers omit the slot. Newer clients echo what the worker saw before tapping.
+    const changed = (day !== undefined || from !== undefined || to !== undefined) &&
+      (day !== bk.proposed_day || from !== bk.proposed_from || to !== bk.proposed_to);
+    if (changed || !confirmScheduledTime(db, bk)) {
+      return { status: 409, body: { error: 'The proposed time is no longer available.' } };
+    }
   } else if (event === 'refuse_time') {
     db.prepare(`UPDATE bookings SET status = 'timePending', time_attempt = MAX(1, time_attempt) + 1, deadline_at = ? WHERE id = ?`).run(
       Date.now() + NEW_TIME_LIMIT_MS,

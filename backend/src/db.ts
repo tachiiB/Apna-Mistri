@@ -347,6 +347,8 @@ function migrate(db: DatabaseSync) {
     }
   }
 
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_active_schedule ON bookings(worker_id, slot_day)
+           WHERE mode = 'scheduled' AND status = 'confirmed' AND job_stage <> 'completed'`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_booking_deadline ON bookings(deadline_at)
            WHERE status = 'timePending' AND mode = 'scheduled' AND deadline_at IS NOT NULL`);
 

@@ -6,6 +6,8 @@ import { estimateFairPrice } from '../priceModel.js';
 import { WsHub } from '../ws.js';
 import {
   CATEGORIES,
+  confirmScheduledTime,
+  parseClock,
   MAX_MISSED_REPLIES,
   validPrice,
   validCoordinates,
@@ -365,17 +367,10 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(409).json({ error: 'Agree the price and a proposed time before confirming.' });
       return;
     }
-    db.prepare(
-      `UPDATE bookings
-       SET status = 'confirmed',
-           job_stage = 'confirmed',
-           agreed_price_pkr = COALESCE(agreed_price_pkr, customer_offer_pkr, worker_offer_pkr),
-           slot_day = COALESCE(proposed_day, slot_day),
-           slot_from = COALESCE(proposed_from, slot_from),
-           slot_to = COALESCE(proposed_to, slot_to),
-           deadline_at = NULL
-       WHERE id = ?`,
-    ).run(String(req.params.id));
+    if (!confirmScheduledTime(db, bkA)) {
+      res.status(409).json({ error: 'The proposed time is no longer available.' });
+      return;
+    }
     const updated = getBooking(db, String(req.params.id))!;
     pushBooking(hub, updated, 'accept_time', 'customer');
     res.json(updated);
@@ -582,13 +577,6 @@ export function expireTimeHolds(db: DatabaseSync, hub: WsHub) {
 
 const WEEKDAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-export function parseClock(t: string): number | null {
-  const m = /^\s*(\d{1,2}):(\d{2})\s*(AM|PM)\s*$/i.exec(t || '');
-  if (!m) return null;
-  const h = Number(m[1]), min = Number(m[2]);
-  if (h < 1 || h > 12 || min > 59) return null;
-  return ((h % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + min;
-}
 /** Scheduled slots: today..+6 days, 6 AM-10 PM, from<to. Urgent: Today/Tomorrow windows. */
 export function validateSlot(day: string, from: string, to: string, urgent: boolean): string | null {
   const f = parseClock(from), t = parseClock(to);
