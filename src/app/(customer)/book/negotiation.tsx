@@ -22,8 +22,10 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
   const { search, removeOffer } = useSearch();
   const { addBooking } = useCustomer();
   const { location, urgentWindow: slot, description } = search;
-  const { messages, notice, counterPkr, agreed, workerOfferPkr, getServerBookingId, send, offer, confirmOnServer, endOnServer } =
-    useNegotiation(worker, { category, location, slot, description });
+  const {
+    messages, notice, counterPkr, agreed, workerOfferPkr, getServerBookingId, getMessages,
+    send, offer, confirmOnServer, endOnServer,
+  } = useNegotiation(worker, { category, location, slot, description });
 
   const confirm = async (amountPkr: number) => {
     if (!(await confirmOnServer(amountPkr))) return;
@@ -38,7 +40,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
       description,
       agreedPricePkr: amountPkr,
       serverBookingId: getServerBookingId() ?? undefined,
-      messages: [...messages, createMessage('customer', text)],
+      messages: [...getMessages(), createMessage('customer', text)],
       search,
     });
     // Closes the whole flow, so Back does not return to the negotiation.
