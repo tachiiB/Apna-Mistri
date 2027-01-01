@@ -345,7 +345,7 @@ Reload the dashboard and attempt sign-in once with the correct demo credentials.
 | `registration-web/` | Customer registration website |
 | `shared/calls/`, `shared/job-map/` | Shared packages used by both apps |
 
-Historical frontend handoff references: [BACKEND_HANDOFF.md](BACKEND_HANDOFF.md) and [SIMULATIONS.md](SIMULATIONS.md). Use the integrated setup above for current local testing.
+Use the integrated setup above for current local testing.
 
 ### Language support
 
