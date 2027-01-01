@@ -144,13 +144,15 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
   }, [addBookingRecord, addSupportRecord, readBookingRecord, readSupportRecord]);
 
-  // Real worker/admin events from the server. Our own actions echo back with
-  // actor 'customer' and are ignored: the UI already applied them.
+  // A confirmed job update can reach this socket even if the HTTP reply is lost.
   const { applyWorkerEvent, applyWorkerMessage } = flow;
   useEffect(
     () =>
       connectLiveEvents((event) => {
-        if (event.actor === 'customer') return;
+        if (event.actor === 'customer') {
+          if (event.type === 'booking:update') applyJobEvent(event);
+          return;
+        }
         if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);
         else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
         else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);

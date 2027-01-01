@@ -103,6 +103,16 @@ export function currentOffer(row: Record<string, unknown>): PriceOffer | null {
 
 type ExpectedPrice = { workerId: string; pricePkr: number };
 
+async function answerJob(localId: string, action: string): Promise<ServerBookingRow> {
+  const id = getServerBookingId(localId);
+  const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/${action}`, {
+    method: 'POST',
+    headers: await authHeaders(),
+  });
+  if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+  return res.json();
+}
+
 export const bookingsApi = {
   async create(
     localId: string,
@@ -213,32 +223,9 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  async confirmStart(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-start`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
-
-  async refuseStart(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-start`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Refuse start failed (${res.status})`);
-  },
-
-  async confirmComplete(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-complete`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
+  confirmStart: (localId: string) => answerJob(localId, 'confirm-start'),
+  refuseStart: (localId: string) => answerJob(localId, 'refuse-start'),
+  confirmComplete: (localId: string) => answerJob(localId, 'confirm-complete'),
 
   async rate(localId: string, stars: number, comment = '') {
     const id = getServerBookingId(localId);

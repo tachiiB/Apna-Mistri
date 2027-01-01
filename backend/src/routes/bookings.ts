@@ -392,11 +392,14 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if (bk.status !== 'confirmed' || !bk.start_requested) {
+    const started = db.prepare(
+      `UPDATE bookings SET job_stage = 'inProgress', start_requested = 0, started_at_ms = COALESCE(started_at_ms, ?)
+       WHERE id = ? AND status = 'confirmed' AND job_stage = 'arrived' AND start_requested = 1`,
+    ).run(Date.now(), bk.id);
+    if (!started.changes) {
       res.status(409).json({ error: 'The worker has not asked to start yet.' });
       return;
     }
-    db.prepare(`UPDATE bookings SET job_stage = 'inProgress', start_requested = 0, started_at_ms = COALESCE(started_at_ms, ?) WHERE id = ?`).run(Date.now(), bk.id);
     const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'confirm_start', 'customer', 'job:event', {
       bookingId: bk.id,
@@ -409,11 +412,13 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   // Customer answers "Not yet" to a start request: worker is told, can re-ask.
   router.post('/:id/refuse-start', (req: AuthedRequest, res) => {
     const bk = ownBooking(req);
-    if (!bk || bk.status !== 'confirmed' || !bk.start_requested) {
+    if (!bk || !db.prepare(
+      `UPDATE bookings SET start_requested = 0
+       WHERE id = ? AND status = 'confirmed' AND job_stage = 'arrived' AND start_requested = 1`,
+    ).run(bk.id).changes) {
       res.status(409).json({ error: 'No start request to refuse.' });
       return;
     }
-    db.prepare(`UPDATE bookings SET start_requested = 0, job_stage = 'arrived' WHERE id = ?`).run(bk.id);
     const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'refuse_start', 'customer', 'job:event', { bookingId: bk.id, stage: 'arrived' });
     pushBooking(hub, updated, 'refuse_start', 'customer');
@@ -428,20 +433,33 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if (bk.job_stage !== 'completionRequested' && bk.job_stage !== 'completed') {
-      res.status(409).json({ error: 'The worker has not asked for completion yet.' });
+    // Commit the credit and job count together, before publishing either event.
+    db.exec('BEGIN IMMEDIATE');
+    let updated: BookingRow;
+    let completed: boolean;
+    try {
+      const done = db.prepare(
+        `UPDATE bookings SET job_stage = 'completed', earnings_credited = 1,
+           completed_at = COALESCE(completed_at, ?), completed_at_ms = COALESCE(completed_at_ms, ?)
+         WHERE id = ? AND status = 'confirmed' AND job_stage = 'completionRequested' AND worker_id IS NOT NULL`,
+      ).run(new Date().toISOString(), Date.now(), bk.id);
+      completed = done.changes > 0;
+      updated = getBooking(db, bk.id)!;
+      if (completed) {
+        const worker = db.prepare('UPDATE workers SET jobs = jobs + 1 WHERE id = ?').run(updated.worker_id);
+        if (!worker.changes) throw new Error('Missing worker');
+      }
+      db.exec('COMMIT');
+    } catch {
+      db.exec('ROLLBACK');
+      res.status(500).json({ error: 'Could not confirm completion.' });
       return;
     }
-    const done = db.prepare(
-      `UPDATE bookings SET job_stage = 'completed', earnings_credited = 1,
-           completed_at = COALESCE(completed_at, ?), completed_at_ms = COALESCE(completed_at_ms, ?)
-       WHERE id = ? AND job_stage != 'completed'`,
-    ).run(new Date().toISOString(), Date.now(), bk.id);
-    if (done.changes > 0 && bk.worker_id) {
-      // Job count comes from completions, exactly once (not from ratings).
-      db.prepare('UPDATE workers SET jobs = jobs + 1 WHERE id = ?').run(bk.worker_id);
+    if (!completed) {
+      if (updated.status === 'confirmed' && updated.job_stage === 'completed') res.json(updated);
+      else res.status(409).json({ error: 'The worker has not asked for completion yet.' });
+      return;
     }
-    const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'confirm_complete', 'customer', 'job:event', {
       bookingId: bk.id,
       stage: 'completed',

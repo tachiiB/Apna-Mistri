@@ -7,7 +7,7 @@ import type { Payment } from '../data/earnings';
 import { sampleSession, type ChatImage, type JobSession, type JobStage } from '../data/job';
 import { formatClock, formatWeekday } from '../utils/format';
 import { isDemoMode } from '../services/apiConfig';
-import { workerApi, type WorkerEvent } from '../services/workerApi';
+import { workerApi } from '../services/workerApi';
 import { useRecords, useTimers } from './hooks';
 import { createMessage } from './messages';
 import type { NewNotification } from './useRequestFlow';
@@ -45,10 +45,7 @@ export function useJobFlow(
     DEFAULT_SESSION,
   );
   const later = useTimers();
-  const report = (id: string, event: WorkerEvent, extra: Record<string, unknown> = {}) => {
-    if (demo) return;
-    workerApi.event(id, event, extra).then(onServerChange, onServerChange);
-  };
+  const pending = useRef(new Set<string>());
   // Continuous foreground GPS while departed: one subscription per job,
   // Balanced accuracy, 20 m movement, sends throttled to every 10 s.
   // Profile coordinates are never sent as live location.
@@ -80,9 +77,46 @@ export function useJobFlow(
     }
   }, [records, demo]);
   useEffect(() => () => { for (const sub of watches.current.values()) sub.remove(); watches.current.clear(); }, []);
-  const reportLocation = (_id: string) => {};
 
   const actions = useMemo(() => {
+    const advance = async (
+      id: string,
+      event: 'departed' | 'arrived' | 'request_start' | 'request_completion',
+      from: JobStage,
+      stage: JobStage,
+    ) => {
+      const session = read(id);
+      if (session?.stage !== from || session.startRequested || pending.current.has(id)) return false;
+      const startRequested = event === 'request_start';
+      if (!demo) {
+        pending.current.add(id);
+        try {
+          const row = await workerApi.event(id, event) as Record<string, unknown>;
+          if (row?.id !== id || row.status !== 'confirmed' || row.job_stage !== stage ||
+              row.start_requested !== Number(startRequested)) return false;
+        } catch {
+          return false;
+        } finally {
+          pending.current.delete(id);
+          onServerChange();
+        }
+      }
+      // The live refresh may have advanced the job while the POST was in flight.
+      const current = read(id);
+      if (current?.stage !== from || current.startRequested) return false;
+      const changes: Partial<JobSession> = { stage, startRequested };
+      if (event === 'departed') {
+        changes.departedAt = Date.now();
+        changes.sent = [...current.sent, departureMessage()];
+      } else if (event === 'request_completion') {
+        const now = Date.now();
+        changes.elapsed = current.elapsed + Math.floor((now - (current.runningSince ?? now)) / 1000);
+        changes.runningSince = null;
+      }
+      patch(id, changes);
+      return true;
+    };
+
     return {
       /** Jump straight to a stage, filled with the sample times. */
       openStage: (id: string, stage: JobStage) => {
@@ -95,32 +129,10 @@ export function useJobFlow(
           runningSince: stage === 'inProgress' ? now : null,
         });
       },
-      depart: (id: string) => {
-        const session = read(id);
-        if (session?.stage !== 'confirmed') return;
-        patch(id, {
-          stage: 'departed',
-          departedAt: Date.now(),
-          sent: [...session.sent, departureMessage()],
-        });
-        report(id, 'departed');
-        reportLocation(id);
-      },
-      arrive: (id: string) => {
-        if (read(id)?.stage === 'departed') {
-          patch(id, { stage: 'arrived' });
-          report(id, 'arrived');
-          reportLocation(id);
-        }
-      },
-      /** The timer only starts once the customer has approved. */
-      // BACKEND(start-refused): the customer can also answer "Not yet".
-      requestStart: ({ id, customerName, job }: Booking) => {
-        const session = read(id);
-        if (session?.stage !== 'arrived' || session.startRequested) return;
-        patch(id, { startRequested: true });
-        report(id, 'request_start');
-        if (!demo) return;
+      depart: (id: string) => advance(id, 'departed', 'confirmed', 'departed'),
+      arrive: (id: string) => advance(id, 'arrived', 'departed', 'arrived'),
+      requestStart: async ({ id, customerName, job }: Booking) => {
+        if (!(await advance(id, 'request_start', 'arrived', 'arrived')) || !demo) return;
         later(() => {
           const current = read(id);
           if (current?.stage !== 'arrived' || !current.startRequested) return;
@@ -146,19 +158,8 @@ export function useJobFlow(
         }, DEMO_START_REPLY_MS);
       },
       // BACKEND(completion-unanswered): nothing happens when the customer never confirms.
-      requestCompletion: ({ id, customerName, job, agreedPricePkr }: Booking) => {
-        const session = read(id);
-        if (session?.stage !== 'inProgress') return;
-        const now = Date.now();
-        const running = Math.floor((now - (session.runningSince ?? now)) / 1000);
-        patch(id, {
-          stage: 'completionRequested',
-          elapsed: session.elapsed + running,
-          runningSince: null,
-        });
-        report(id, 'request_completion');
-        // The job is only completed once the customer has confirmed.
-        if (!demo) return;
+      requestCompletion: async ({ id, customerName, job, agreedPricePkr }: Booking) => {
+        if (!(await advance(id, 'request_completion', 'inProgress', 'completionRequested')) || !demo) return;
         later(() => {
           if (read(id)?.stage !== 'completionRequested') return;
           const completedAt = Date.now();
@@ -187,8 +188,7 @@ export function useJobFlow(
         if (!demo) workerApi.sendMessage(id, text, image?.uri).then(onServerChange, onServerChange);
       },
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [later, notify, patch, read, recordPayment]);
+  }, [demo, later, notify, onServerChange, patch, read, recordPayment]);
 
   return { jobs: records, jobActions: actions, replaceJobs: replaceAll, patchJob: patch };
 }
