@@ -442,7 +442,8 @@ function ensureAdminAccount(db: DatabaseSync) {
   const adminEmail = (process.env.ADMIN_EMAIL || (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1' ? 'admin@demo.test' : '')).toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1' ? 'demo1234' : '');
   if (adminEmail && adminPassword) {
-    const existingAdmin = db.prepare('SELECT id FROM admin_users WHERE LOWER(email) = ?').get(adminEmail);
+    // The dashboard can change the original admin's email. Never re-create that account.
+    const existingAdmin = db.prepare("SELECT id FROM admin_users WHERE id = 'admin-1' OR LOWER(email) = ?").get(adminEmail);
     if (!existingAdmin) {
       const now2 = new Date().toISOString();
       db.prepare(`INSERT INTO admin_users (id,email,name,password_hash,role,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`)

@@ -7,7 +7,7 @@ import { buildServer } from '../src/server.ts';
 
 const saved = process.env;
 process.env = { ...saved, NODE_ENV: 'production', SEED_DEMO: '0',
-  ADMIN_JWT_SECRET: randomBytes(32).toString('hex') };
+  ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ADMIN_JWT_SECRET: randomBytes(32).toString('hex') };
 after(() => { process.env = saved; });
 const example = readFileSync(new URL('../.env.example', import.meta.url), 'utf8')
   .match(/^JWT_SECRET=(.+)$/m)?.[1].trim();

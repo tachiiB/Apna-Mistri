@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { getJwtSecret } from '../authCore.js';
 import { scheduleFree } from '../bookingShared.js';
 import { WsHub } from '../ws.js';
 import { BOOKING_WORKER_FIELDS, isValidPhoto } from './bookings.js';
@@ -19,17 +20,13 @@ type AdminReq = Request & { admin?: { id: string; email: string; name: string; r
 
 const COOKIE = 'apna_admin_session';
 const CSRF_COOKIE = 'apna_admin_csrf';
-let warned = false;
-function adminSecret(): string {
-  const s = process.env.ADMIN_JWT_SECRET?.trim();
-  if (s && s.length >= 32) return s;
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('ADMIN_JWT_SECRET must be set (32+ chars) in production.');
+
+export function assertAdminConfig(): void {
+  getJwtSecret('ADMIN_JWT_SECRET');
+  if (process.env.NODE_ENV === 'production' && process.env.ADMIN_PASSWORD?.trim() === '<at-least-12-chars>') {
+    throw new Error('ADMIN_PASSWORD must not use the example value in production.');
   }
-  if (!warned) { warned = true; console.warn('[admin] WARNING: ADMIN_JWT_SECRET missing/short; dev-only secret in use.'); }
-  return 'dev-only-admin-secret-do-not-use-in-production';
 }
-export function assertAdminConfig(): void { adminSecret(); }
 
 const now = () => new Date().toISOString();
 function err(res: Response, status: number, message: string, code = 'error') {
@@ -74,7 +71,7 @@ export function createAdminAuthRouter(db: DatabaseSync): Router {
     const sid = crypto.randomUUID();
     const exp = Date.now() + 8 * 3600_000;
     db.prepare('INSERT INTO admin_sessions (id,admin_id,expires_at,created_at) VALUES (?,?,?,?)').run(sid, admin.id, exp, now());
-    const token = jwt.sign({ sub: admin.id, email: admin.email, role: admin.role, typ: 'admin', sid, ver: admin.session_version }, adminSecret(), { expiresIn: '8h' });
+    const token = jwt.sign({ sub: admin.id, email: admin.email, role: admin.role, typ: 'admin', sid, ver: admin.session_version }, getJwtSecret('ADMIN_JWT_SECRET'), { expiresIn: '8h' });
     const csrf = crypto.randomBytes(24).toString('hex');
     const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
     res.setHeader('Set-Cookie', [
@@ -107,7 +104,7 @@ function verifyAdmin(db: DatabaseSync, req: Request): { admin: { id: string; ema
   const token = bearer || cookieToken;
   if (!token) return null;
   try {
-    const d = jwt.verify(token, adminSecret()) as any;
+    const d = jwt.verify(token, getJwtSecret('ADMIN_JWT_SECRET')) as any;
     if (d.typ !== 'admin' || !d.sub) return null;
     const admin = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(d.sub) as any;
     if (!admin || admin.session_version !== d.ver) return null;

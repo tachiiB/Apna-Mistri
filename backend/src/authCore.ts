@@ -12,33 +12,28 @@ export type AuthedRequest = Request & {
 
 const MIN_SECRET_LENGTH = 32;
 const EXAMPLE_VALUE = 'replace-with-a-random-secret-at-least-32-characters';
-// Development-only fallback. Production startup fails without a real JWT_SECRET
-// (see assertJwtConfig), so this value can never sign production tokens.
-const DEV_FALLBACK_SECRET = 'dev-only-insecure-secret-do-not-use-in-production';
-let warnedAboutDevSecret = false;
+const DEV_FALLBACKS = {
+  JWT_SECRET: 'dev-only-insecure-secret-do-not-use-in-production',
+  ADMIN_JWT_SECRET: 'dev-only-admin-secret-do-not-use-in-production',
+};
+const unsafeValues = new Set([EXAMPLE_VALUE, ...Object.values(DEV_FALLBACKS)]);
+const warned = new Set<string>();
 
-export function getJwtSecret(): string {
-  const secret = process.env.JWT_SECRET?.trim();
-  if (process.env.NODE_ENV === 'production' &&
-      (secret === EXAMPLE_VALUE || secret === DEV_FALLBACK_SECRET)) {
-    throw new Error('JWT_SECRET must not use the example or development value in production.');
+/** Keep the signing keys separate, with identical production checks. */
+export function getJwtSecret(name: keyof typeof DEV_FALLBACKS = 'JWT_SECRET'): string {
+  const secret = process.env[name]?.trim();
+  if (process.env.NODE_ENV === 'production' && secret && unsafeValues.has(secret)) {
+    throw new Error(`${name} must not use an example or development value in production.`);
   }
   if (secret && secret.length >= MIN_SECRET_LENGTH) return secret;
   if (process.env.NODE_ENV === 'production') {
-    throw new Error(
-      `JWT_SECRET must be set to a random value of at least ${MIN_SECRET_LENGTH} characters ` +
-        'when NODE_ENV=production. Refusing to start with a missing or short secret.',
-    );
+    throw new Error(`${name} must be set to a random value of at least ${MIN_SECRET_LENGTH} characters in production.`);
   }
-  if (!warnedAboutDevSecret) {
-    warnedAboutDevSecret = true;
-    console.warn(
-      '[auth] WARNING: JWT_SECRET is missing or shorter than ' +
-        `${MIN_SECRET_LENGTH} characters; using an insecure development-only secret. ` +
-        'Set JWT_SECRET in backend/.env before deploying.',
-    );
+  if (!warned.has(name)) {
+    warned.add(name);
+    console.warn(`[auth] WARNING: ${name} missing or short. Using a development-only secret.`);
   }
-  return DEV_FALLBACK_SECRET;
+  return DEV_FALLBACKS[name];
 }
 
 /** Reject missing, short and known development values before production startup. */
