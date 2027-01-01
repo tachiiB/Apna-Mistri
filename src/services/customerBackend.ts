@@ -18,6 +18,13 @@ export function setServerBookingId(localId: string, serverId: string) {
   serverBookingIds.set(localId, serverId);
 }
 
+/** A confirmed urgent booking uses the same ID before and after a reload. */
+export function registerServerBooking(serverId: string): string {
+  const localId = 'booking-server-' + serverId;
+  setServerBookingId(localId, serverId);
+  return localId;
+}
+
 export function getServerBookingId(localId: string): string {
   return serverBookingIds.get(localId) ?? localId;
 }
@@ -103,8 +110,11 @@ export const bookingsApi = {
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`Create booking failed (${res.status})`);
-    const created = (await res.json()) as { id: string };
-    setServerBookingId(localId, created.id);
+    const created = (await res.json()) as ServerBookingRow;
+    if (!created.id || created.mode !== body.mode || created.worker_id !== body.workerId)
+      throw new Error('Booking does not match request');
+    // The urgent talk ID is only an idempotency key, never a chat or GPS target.
+    if (body.mode === 'scheduled') setServerBookingId(localId, created.id);
     return created;
   },
 
@@ -118,13 +128,23 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  async acceptOffer(localId: string) {
+  async acceptOffer(localId: string, expected?: { workerId: string; pricePkr: number }) {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-offer`, {
       method: 'POST',
       headers: await authHeaders(),
+      body: expected ? JSON.stringify({ expected }) : undefined,
     });
+    if (expected && res.status === 409) {
+      const conflict = await res.json() as { status?: string; workerOfferPkr?: number };
+      return { confirmed: false, waiting: conflict.status === 'negotiating', offer: conflict.workerOfferPkr };
+    }
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+    const row = await res.json() as ServerBookingRow;
+    if (expected && (row.id !== id || row.mode !== 'urgent' || row.worker_id !== expected.workerId ||
+        row.status !== 'confirmed' || row.agreed_price_pkr !== expected.pricePkr))
+      throw new Error('Urgent booking was not confirmed');
+    return { confirmed: row.status === 'confirmed' };
   },
 
   async refuseTime(localId: string) {

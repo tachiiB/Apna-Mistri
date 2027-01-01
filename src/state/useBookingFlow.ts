@@ -15,7 +15,7 @@ import { newJob, type ChatImage } from '../data/job';
 import { firstName } from '../data/workers';
 import { formatSlot, hourLater, type TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
-import { bookingsApi, getLocalBookingId, isLiveBooking, setServerBookingId } from '../services/customerBackend';
+import { bookingsApi, getLocalBookingId, isLiveBooking, registerServerBooking } from '../services/customerBackend';
 import { isDemoMode } from '../services/demoMode';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
@@ -93,8 +93,9 @@ export function useBookingFlow(
     };
 
     const agree = (id: string, amountPkr: number, from: 'worker' | 'customer') => {
+      const urgent = read(id)?.type === 'urgent';
       patch(id, {
-        status: 'timePending',
+        status: urgent ? 'confirmed' : 'timePending',
         agreedPricePkr: amountPkr,
         offer: null,
         messages: say(
@@ -103,6 +104,7 @@ export function useBookingFlow(
           t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
         ),
       });
+      if (urgent) return onConfirmed(id);
       if (isDemoMode() && !isLiveBooking(id)) {
         later(() => {
           const booking = read(id);
@@ -234,7 +236,15 @@ export function useBookingFlow(
     return {
       /** Saves a booking and returns its ID. A scheduled request goes to the worker. */
       addBooking: (booking: NewBooking) => {
-        const id = nextId('booking');
+        const id = booking.serverBookingId ? registerServerBooking(booking.serverBookingId) : nextId('booking');
+        const existing = read(id);
+        if (existing) {
+          if (existing.status === 'negotiating' && booking.status === 'confirmed') {
+            patch(id, { status: 'confirmed', agreedPricePkr: booking.agreedPricePkr, offer: null });
+            onConfirmed(id);
+          }
+          return id;
+        }
         if (booking.search.replaces) remove(booking.search.replaces);
         add({
           ...booking,
@@ -246,9 +256,7 @@ export function useBookingFlow(
           missedReplies: 0,
           job: newJob(),
         });
-        if (booking.serverBookingId) {
-          setServerBookingId(id, booking.serverBookingId);
-          bookingsApi.acceptTime(id).catch(() => {});
+        if (booking.serverBookingId || (booking.type === 'urgent' && isDemoMode())) {
           if (booking.status === 'confirmed') onConfirmed(id);
           return id;
         }
@@ -288,10 +296,20 @@ export function useBookingFlow(
         const booking = read(id);
         if (booking && isClosed(booking)) remove(id);
       },
-      acceptOffer: (id: string) => {
+      acceptOffer: async (id: string) => {
         const booking = read(id);
         if (booking?.status !== 'negotiating' || booking.offer?.from !== 'worker') return;
-        if (isLiveBooking(id)) bookingsApi.acceptOffer(id).catch(() => {});
+        if (booking.type === 'urgent') {
+          // A negotiation restored after restart has the same price-only rules.
+          const result = await bookingsApi.acceptOffer(id, {
+            workerId: booking.worker.id, pricePkr: booking.offer.amountPkr,
+          }).catch(() => null);
+          if (read(id)?.status !== 'negotiating') return;
+          if (!result?.confirmed) {
+            if (result?.offer) patch(id, { offer: { from: 'worker', amountPkr: result.offer } });
+            return;
+          }
+        } else if (isLiveBooking(id)) bookingsApi.acceptOffer(id).catch(() => {});
         agree(id, booking.offer.amountPkr, 'customer');
       },
       sendOffer: (id: string, amountPkr: number) => {
@@ -429,7 +447,9 @@ export function useBookingFlow(
           case 'price_agreed': {
             const amountPkr = Number(row.agreed_price_pkr ?? booking.offer?.amountPkr);
             if (!amountPkr || booking.status === 'timePending' || booking.status === 'confirmed') return;
+            if (booking.type === 'urgent' && row.status !== 'confirmed') return;
             agree(id, amountPkr, 'worker');
+            if (booking.type === 'urgent') return;
             notify(booking, {
               icon: 'check-circle-outline',
               title: t('Price agreed: {price}', { price: formatPkr(amountPkr) }),

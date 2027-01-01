@@ -203,6 +203,25 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
+    // An urgent price tap is for the displayed worker and amount only.
+    const expected = req.body?.expected;
+    if (expected !== undefined) {
+      if (bk.mode !== 'urgent' || bk.worker_id !== expected?.workerId || !validPrice(expected?.pricePkr)) {
+        res.status(409).json({ error: 'Booking no longer matches this request.' });
+        return;
+      }
+      // The worker may have accepted the counter, or the first acknowledgement was lost.
+      if (bk.status === 'confirmed' && bk.agreed_price_pkr === expected.pricePkr && bk.job_stage !== 'completed') {
+        res.json(bk);
+        return;
+      }
+      if (bk.status !== 'negotiating' || bk.last_offer_from !== 'worker' || bk.worker_offer_pkr !== expected.pricePkr) {
+        const current = bk.status === 'negotiating' && bk.last_offer_from === 'worker';
+        res.status(409).json({ error: 'Offer unavailable or changed.', status: bk.status,
+          workerOfferPkr: current ? bk.worker_offer_pkr : null });
+        return;
+      }
+    }
     if ((bk.status !== 'waiting' && bk.status !== 'negotiating') || !bk.worker_offer_pkr) {
       res.status(409).json({ error: 'No worker offer to accept.' });
       return;

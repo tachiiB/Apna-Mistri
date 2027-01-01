@@ -22,11 +22,11 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
   const { search, removeOffer } = useSearch();
   const { addBooking } = useCustomer();
   const { location, urgentWindow: slot, description } = search;
-  const { messages, counterPkr, agreed, workerOfferPkr, getServerBookingId, send, offer, confirmOnServer, endOnServer } =
+  const { messages, notice, counterPkr, agreed, workerOfferPkr, getServerBookingId, send, offer, confirmOnServer, endOnServer } =
     useNegotiation(worker, { category, location, slot, description });
 
   const confirm = async (amountPkr: number) => {
-    await confirmOnServer().catch(() => {});
+    if (!(await confirmOnServer(amountPkr))) return;
     const text = t('Agreed. I confirm the booking at {price}.', { price: formatPkr(amountPkr) });
     const id = addBooking({
       type: 'urgent',
@@ -47,7 +47,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
 
   return (
     <NegotiationScreen
-      talk={{ worker, category, location, slot, description, messages }}
+      talk={{ worker, category, location, slot, description, messages: notice ? [...messages, notice] : messages }}
       counterPkr={counterPkr}
       workerOfferPkr={workerOfferPkr}
       agreed={agreed}
@@ -55,8 +55,8 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
       onSend={send}
       onOffer={offer}
       onConfirm={confirm}
-      onCannotAgree={() => {
-        void endOnServer();
+      onCannotAgree={async () => {
+        if (!(await endOnServer())) return;
         if (removeOffer(worker)) goBack();
         else router.dismissTo('/book/no-workers');
       }}

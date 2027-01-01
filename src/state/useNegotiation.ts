@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import type { Category } from '../data/categories';
 import type { ChatImage, ChatMessage } from '../data/job';
 import type { Worker } from '../data/workers';
-import { bookingsApi, setServerBookingId } from '../services/customerBackend';
+import { bookingsApi } from '../services/customerBackend';
 import { connectLiveEvents } from '../services/liveEvents';
 import { isDemoMode } from '../services/demoMode';
 import type { TimeSlot } from '../utils/bookingTimes';
@@ -39,15 +39,25 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
   const [agreed, setAgreed] = useState(false);
   const [workerOfferPkr, setWorkerOfferPkr] = useState(worker.offerPkr);
   const serverBookingId = useRef<string | null>(null);
-  const demoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submitting = useRef(false);
+  const active = useRef(true);
+  const [notice, setNotice] = useState<ChatMessage | null>(null);
 
+  const connectionFailed = () => {
+    if (active.current) setNotice(createMessage('system', t('Could not connect. Check your internet and try again.')));
+  };
   const add = (message: ChatMessage) => setMessages((current) => [...current, message]);
 
   useEffect(() => {
+    active.current = true;
     const stop = connectLiveEvents((event) => {
       if (event.actor !== 'worker' || event.type !== 'booking:update') return;
       if (!serverBookingId.current || String(event.payload?.id ?? '') !== serverBookingId.current) return;
+      if (timer.current && (event.event === 'price_agreed' || event.event === 'counter_offer' || event.event === 'declined')) clearTimeout(timer.current);
+      setNotice(null);
       if (event.event === 'price_agreed') {
+        if (event.payload?.status !== 'confirmed') return;
         const amountPkr = Number(event.payload?.agreed_price_pkr);
         if (!amountPkr) return;
         setCounterPkr(amountPkr);
@@ -67,8 +77,9 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
       }
     });
     return () => {
+      active.current = false;
       stop();
-      if (demoTimer.current) clearTimeout(demoTimer.current);
+      if (timer.current) clearTimeout(timer.current);
     };
   }, []);
 
@@ -89,7 +100,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
   };
 
   return {
-    messages,
+    messages, notice,
     /** The customer's counteroffer, or null while they have not made one. */
     counterPkr,
     /** The worker accepted `counterPkr`. */
@@ -99,25 +110,50 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
     /** Server booking created for this talk, once the backend accepted it. */
     getServerBookingId: () => serverBookingId.current,
     /** Confirm on the server: accept the worker offer (urgent confirms at once). */
-    confirmOnServer: async () => {
-      if (isDemoMode() && !serverBookingId.current) return;
-      await ensureServerBooking();
-      setServerBookingId(talkId.current, serverBookingId.current!);
-      if (!agreed) await bookingsApi.acceptOffer(talkId.current);
+    confirmOnServer: async (pricePkr: number) => {
+      if (submitting.current) return false;
+      submitting.current = true;
+      if (isDemoMode()) return true;
+      try {
+        const id = await ensureServerBooking();
+        if (!active.current) return false;
+        const result = await bookingsApi.acceptOffer(id, { workerId: worker.id, pricePkr });
+        if (!active.current) return false;
+        if (result.confirmed) return true;
+        if (result.offer) {
+          setWorkerOfferPkr(result.offer);
+          setNotice(null);
+        } else {
+          setNotice(createMessage('system', result.waiting ? t('Waiting for worker response') : t('Request ended')));
+        }
+      } catch {
+        connectionFailed();
+      }
+      submitting.current = false;
+      return false;
     },
     endOnServer: async () => {
-      if (!serverBookingId.current) return;
-      setServerBookingId(talkId.current, serverBookingId.current);
-      await bookingsApi.endNegotiation(talkId.current).catch(() => {});
+      if (submitting.current) return false;
+      if (!serverBookingId.current) return true;
+      submitting.current = true;
+      try {
+        await bookingsApi.endNegotiation(serverBookingId.current);
+        return active.current;
+      } catch {
+        submitting.current = false;
+        connectionFailed();
+        return false;
+      }
     },
     send: (text: string, image?: ChatImage) => {
       add(createMessage('customer', text, image));
       if (serverBookingId.current) {
-        setServerBookingId(talkId.current, serverBookingId.current);
-        bookingsApi.sendMessage(talkId.current, text, image?.dataUrl || image?.uri || '').catch(() => {});
+        bookingsApi.sendMessage(serverBookingId.current, text, image?.dataUrl || image?.uri || '').catch(() => {});
       }
     },
     offer: (amountPkr: number) => {
+      if (submitting.current) return;
+      setNotice(null);
       add(
         createMessage(
           'customer',
@@ -125,23 +161,24 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
         ),
       );
       setCounterPkr(amountPkr);
+      if (isDemoMode()) {
+        timer.current = setTimeout(() => {
+          add(createMessage('worker', t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) })));
+          setAgreed(true);
+        }, DEMO_REPLY_MS);
+        return;
+      }
       const sendOffer = (attempt: number) => {
         ensureServerBooking()
-          .then(() => bookingsApi.counter(talkId.current, amountPkr))
+          .then(id => bookingsApi.counter(id, amountPkr))
           .catch(() => {
-            if (isDemoMode()) {
-              demoTimer.current = setTimeout(() => {
-                add(
-                  createMessage(
-                    'worker',
-                    t('Agreed, {price} works for me.', { price: formatPkr(amountPkr) }),
-                  ),
-                );
-                setAgreed(true);
-              }, DEMO_REPLY_MS);
-            } else if (attempt < 5) {
+            if (!active.current || submitting.current) return;
+            if (attempt < 5) {
               // No fake agreement: retry sending the real offer.
-              demoTimer.current = setTimeout(() => sendOffer(attempt + 1), Math.min(2000 * attempt, 15000));
+              timer.current = setTimeout(() => sendOffer(attempt + 1), Math.min(2000 * attempt, 15000));
+            } else {
+              setCounterPkr(null);
+              connectionFailed();
             }
           });
       };

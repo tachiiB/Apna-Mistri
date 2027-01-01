@@ -9,7 +9,7 @@ import { formatClock } from '../utils/format';
 import {
   customerDataApi,
   registerSupportReference,
-  setServerBookingId,
+  registerServerBooking,
   type ServerBookingRow,
 } from './customerBackend';
 
@@ -38,8 +38,7 @@ function toMessage(row: Record<string, unknown>, from: ChatMessage['from']): Cha
 }
 
 async function toBooking(row: ServerBookingRow): Promise<Booking> {
-  const localId = `booking-server-${row.id}`;
-  setServerBookingId(localId, row.id);
+  const localId = registerServerBooking(row.id);
   const slot = { day: str(row.slot_day), from: str(row.slot_from), to: str(row.slot_to) };
   const proposal =
     row.proposed_day && row.status === 'timePending'
@@ -85,9 +84,11 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
       replaces: null,
     },
     offer:
-      status === 'negotiating' && row.worker_offer_pkr
-        ? { from: 'worker', amountPkr: num(row.worker_offer_pkr) }
-        : null,
+      status === 'negotiating' && row.mode === 'urgent' && row.last_offer_from === 'customer' && row.customer_offer_pkr
+        ? { from: 'customer', amountPkr: num(row.customer_offer_pkr) }
+        : status === 'negotiating' && row.worker_offer_pkr
+          ? { from: 'worker', amountPkr: num(row.worker_offer_pkr) }
+          : null,
     proposal,
     hold: null,
     notYetCount: num(row.not_yet_count),
