@@ -78,7 +78,7 @@ for (const [role, load] of Object.entries(apps)) {
   stub('expo-secure-store', { getItemAsync: async () => JSON.stringify({ accessToken: tokens[role] }) });
   stub('expo-sqlite/kv-store', { getItemSync: k => kv.get(k), setItemSync: (k, v) => { kv.set(k, v); writes.add(k); } });
 }
-async function mount(role, child = null) {
+export function renderProvider(role, child = null) {
   writes.delete(key(role));
   const load = apps[role];
   const name = role === 'customer' ? 'Customer' : 'Worker';
@@ -98,6 +98,10 @@ async function mount(role, child = null) {
   const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: doc, addEventListener() {} });
   roots.push(root);
   root.render(React.createElement(provider[name + 'Provider'], null, React.createElement(Capture), child));
+  return app;
+}
+async function mount(role, child = null) {
+  const app = renderProvider(role, child);
   await until(() => app.state && wss.clients.size >= roots.length && writes.has(key(role)), role + ' startup');
   return app;
 }

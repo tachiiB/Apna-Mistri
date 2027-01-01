@@ -342,8 +342,8 @@ export function mapProfile(data: unknown): WorkerProfileData {
   return {
     id: str(row, 'id'),
     name: str(row, 'name', 'full_name', 'fullName') ?? '',
-    trade: str(row, 'trade', 'category') ?? 'Plumber',
-    avatar: photo ? { uri: photo } : require('../../assets/worker/usman-ahmed.jpg'),
+    trade: str(row, 'trade', 'category') ?? '',
+    avatar: photo ? { uri: photo } : {},
     verified: bool(row, 'verified') ?? str(row, 'status') === 'approved',
     rating: num(row, 'rating') ?? 0,
     jobCount: num(row, 'jobs', 'jobCount', 'job_count'),

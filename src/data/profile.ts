@@ -10,7 +10,7 @@ export type CustomerProfile = {
   photoUri: string | null;
 };
 
-/** Shown until the server profile loads; then replaced by the registration details. */
+/** Only for explicit offline demo mode. */
 export const sampleProfile: CustomerProfile = {
   name: 'Ali Khan',
   phone: '+92 300 1234567',

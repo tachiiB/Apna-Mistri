@@ -16,7 +16,7 @@ export default function HomeRoute() {
   const { unreadCount, profile } = useCustomer();
   const [nearby, setNearby] = useState<Worker[]>(isDemoMode() ? sampleWorkers : []);
   useEffect(() => {
-    if (isDemoMode()) return;
+    if (isDemoMode() || (!profile.address && !profile.coords)) return;
     let live = true;
     workersApi
       .findNearby({ category: 'Plumber', location: profile.address, coords: profile.coords })

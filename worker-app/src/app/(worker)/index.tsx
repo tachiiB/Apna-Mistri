@@ -6,7 +6,6 @@ import type { Booking } from '../../data/bookings';
 import { bookingTypeOf } from '../../data/bookingType';
 import type { BookingRequest } from '../../data/requests';
 import WorkerHomeScreen, {
-  sampleWorkerHome,
   type GlyphName,
   type WorkerHomeData,
 } from '../../screens/WorkerHomeScreen';
@@ -66,9 +65,7 @@ export default function HomeRoute() {
       {focused ? <StatusBar style="dark" /> : null}
       <WorkerHomeScreen
         data={{
-          ...sampleWorkerHome,
           worker: {
-            ...sampleWorkerHome.worker,
             location: profile.serviceArea || '',
             completionRate: profile.jobCount > 0 ? 100 : 0,
             name: profile.name,

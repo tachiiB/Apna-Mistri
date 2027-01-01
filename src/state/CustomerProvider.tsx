@@ -49,7 +49,9 @@ const CustomerContext = createContext<CustomerState | null>(null);
  */
 export function CustomerProvider({ children }: { children: ReactNode }) {
   const [received, setReceived] = useState<AppNotification[]>([]);
-  const [profile, setProfile] = useState(sampleProfile);
+  const [profile, setProfile] = useState<CustomerProfile>(() =>
+    isDemoMode() ? sampleProfile : { name: '', phone: '', address: '', photoUri: null },
+  );
   const [alertId, setAlertId] = useState<string | null>(null);
   const [accountId, setAccountId] = useState<string | null>(isDemoMode() ? 'demo' : null);
   const [hydratedFor, setHydratedFor] = useState<string | null>(null);
@@ -58,16 +60,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     profileApi
       .load()
       .then((p) => {
-        if (p) {
-          if (p.id) setAccountId(p.id);
-          setProfile((prev) => ({
-            ...prev,
+        if (p?.id && typeof p.full_name === 'string' && p.full_name.trim() &&
+            typeof p.phone === 'string' && typeof p.address === 'string') {
+          setAccountId(p.id);
+          setProfile({
             name: p.full_name,
             phone: p.phone,
             address: p.address,
             coords: p.has_pin ? coordinates(p.latitude, p.longitude) : undefined,
             photoUri: p.profile_photo || null,
-          }));
+          });
         }
       })
       .catch(() => {});
@@ -90,9 +92,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   }, [accountId, hydratedFor, received]);
 
   const saveProfile = useCallback((next: CustomerProfile) => {
+    if (!accountId) return;
     setProfile(next);
     profileApi.save(next.name, next.address, next.coords).catch(() => {});
-  }, []);
+  }, [accountId]);
 
   const add = useCallback(
     (item: NewNotification & Pick<AppNotification, 'targetId' | 'bookingType' | 'about'>) => {

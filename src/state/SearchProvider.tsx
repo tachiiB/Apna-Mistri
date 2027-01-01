@@ -5,6 +5,7 @@ import type { BookingType } from '../data/bookingType';
 import type { Category } from '../data/categories';
 import type { Search } from '../data/search';
 import { sampleWorkers, type Worker } from '../data/workers';
+import { isDemoMode } from '../services/demoMode';
 import { bookableDays, formatDay, formatSlot, urgentWindows } from '../utils/bookingTimes';
 
 type SearchState = {
@@ -41,7 +42,7 @@ export function SearchProvider({ type, category, address, coords, resumed, child
       date: tomorrow,
       scheduledWindow: { day: formatDay(tomorrow), from: '10:00 AM', to: '12:00 PM' },
       description: '',
-      offers: sampleWorkers,
+      offers: isDemoMode() ? sampleWorkers : [],
       worker: null,
       slot: null,
       closed: [],

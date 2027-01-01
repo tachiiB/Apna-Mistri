@@ -24,7 +24,7 @@ import {
 import type { SupportQuery } from '../data/support';
 import { isDemoMode } from '../services/apiConfig';
 import { connectLiveEvents, type ServerEvent } from '../services/liveEvents';
-import { workerApi } from '../services/workerApi';
+import { mapProfile, workerApi } from '../services/workerApi';
 import { dedupe, loadNotifications, saveNotifications } from '../services/notificationStore';
 import { useEarnings } from './useEarnings';
 import { DEFAULT_SESSION, useJobFlow } from './useJobFlow';
@@ -103,7 +103,7 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
   const [accountId, setAccountId] = useState<string | null>(demo ? 'demo' : null);
   const [hydratedFor, setHydratedFor] = useState<string | null>(null);
   const [profile, setProfile] = useState<Omit<WorkerProfile, 'jobCount'> & { jobCount?: number }>(
-    sampleProfile,
+    () => demo ? sampleProfile : mapProfile({}),
   );
   const [availability, setAvailability] = useState(sampleAvailability);
   const [online, setOnlineState] = useState(false);
@@ -193,8 +193,10 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
 
     if (profileResult.status === 'fulfilled') {
       const data = profileResult.value;
-      if (data.id) setAccountId(data.id);
-      if (data.name) setProfile(data);
+      if (data.id && data.name.trim()) {
+        setAccountId(data.id);
+        setProfile(data);
+      }
       if (data.availability) setAvailability(data.availability);
       if (data.online !== undefined) setOnlineState(data.online);
     }
@@ -377,7 +379,11 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
         scheduleRefresh();
       }
     };
-    return connectLiveEvents(onEvent, scheduleRefresh);
+    const disconnect = connectLiveEvents(onEvent, scheduleRefresh);
+    return () => {
+      disconnect();
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    };
   }, [demo, notify, refresh, scheduleRefresh]);
 
   const schedule = useMemo(() => {
@@ -433,10 +439,11 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
 
   const saveProfile = useCallback(
     (next: WorkerProfile) => {
+      if (!accountId) return;
       setProfile(next);
       if (!demo) workerApi.saveProfile(next).catch(() => scheduleRefresh());
     },
-    [demo, scheduleRefresh],
+    [accountId, demo, scheduleRefresh],
   );
   const saveAvailability = useCallback(
     (next: Availability) => {
