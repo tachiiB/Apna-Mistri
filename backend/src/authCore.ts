@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import type { NextFunction, Request, Response } from 'express';
 
 export type Role = 'customer' | 'worker';
-export type TokenIdentity = { sub: string; role: Role };
+export type TokenIdentity = { sub: string; role: Role; expiresAt?: number };
 
 export type AuthedRequest = Request & {
   customerId?: string;
@@ -49,11 +49,11 @@ export function signAccessToken(sub: string, role: Role): string {
 export function verifyAccessToken(token: string): TokenIdentity | null {
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as { sub?: string; role?: string };
+    const decoded = jwt.verify(token, getJwtSecret()) as { sub?: string; role?: string; exp?: number };
     if (!decoded.sub) return null;
     const role: Role = decoded.role === 'worker' ? 'worker' : 'customer';
     if (decoded.role && decoded.role !== 'customer' && decoded.role !== 'worker') return null;
-    return { sub: decoded.sub, role };
+    return { sub: decoded.sub, role, expiresAt: decoded.exp === undefined ? undefined : decoded.exp * 1000 };
   } catch {
     return null;
   }

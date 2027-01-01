@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import { WebSocket } from 'ws';
 import { buildServer } from './server.js';
 import { signAccessToken, type Role } from './authCore.js';
@@ -17,10 +18,11 @@ db.prepare(`INSERT INTO bookings(id,customer_id,worker_id,category,mode,location
   VALUES ('b',?,?,'Plumber','scheduled','test',31,74,'test','10','11','','confirmed','now')`).run(c,w);
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
-const url = 'ws://127.0.0.1:' + (server.address() as {port:number}).port + '/ws/calls';
+const host = '127.0.0.1:' + (server.address() as {port:number}).port;
+const url = 'ws://' + host + '/ws/calls';
 type Frame = Record<string, unknown>;
-async function connect(role: Role, id: string) {
-  const socket = new WebSocket(url, { headers: { Authorization: 'Bearer ' + signAccessToken(id, role) } });
+async function connect(role: Role, id: string, token = signAccessToken(id, role)) {
+  const socket = new WebSocket(url, { headers: { Authorization: 'Bearer ' + token } });
   sockets.push(socket);
   const inbox: Frame[] = [];
   socket.on('message', data => inbox.push(JSON.parse(data.toString())));
@@ -35,6 +37,23 @@ async function connect(role: Role, id: string) {
   return { socket, inbox, read, send: (type: string, data: Frame = {}) =>
     socket.send(JSON.stringify({ type: 'call:' + type, ...data })) };
 }
+// Exercise both real login and refresh routes with a password unique to this in-memory DB.
+const password = randomBytes(24).toString('hex');
+const passwordHash = bcrypt.hashSync(password, 4);
+db.prepare('UPDATE customers SET password_hash=? WHERE id=?').run(passwordHash, c);
+db.prepare('UPDATE workers SET password_hash=? WHERE id=?').run(passwordHash, w);
+async function session(role: Role, refreshToken?: string) {
+  const path = role === 'worker' ? '/api/worker/auth' : '/api/auth';
+  const body = refreshToken ? { refreshToken } : { identifier: role + '@demo.test', password };
+  const res = await fetch('http://' + host + path + (refreshToken ? '/renew' : '/login'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json() as { session: { accessToken: string; refreshToken: string } };
+  assert.ok(data.session?.accessToken && data.session.refreshToken);
+  return data.session;
+}
+const realNow = Date.now;
 try {
   const denied = new WebSocket(url);
   const [error] = await once(denied, 'error');
@@ -112,8 +131,61 @@ try {
   assert.equal((await worker.read('ended')).reason, 'disconnected');
   assert.deepEqual(outsider.inbox, []);
   assert.deepEqual(sibling.inbox, []);
+  // Advance only the wall clock. WebSockets, HTTP, JWT checks and timers are real.
+  let elapsed = 0;
+  Date.now = () => realNow() + elapsed;
+  let cs = await session('customer');
+  let ws = await session('worker');
+  const a = await connect('customer', c, cs.accessToken);
+  const b = await connect('worker', w, ws.accessToken);
+  const longCall = await ring(a, b);
+  b.send('accept', longCall);
+  await a.read('accepted');
+  await b.read('accepted');
+  a.send('offer', { ...longCall, sdp });
+  await b.read('offer');
+  b.send('answer', { ...longCall, sdp });
+  await a.read('answer');
+
+  for (let cycle = 1; cycle <= 2; cycle++) {
+    elapsed = cycle * 14 * 60000;
+    const previous = cs.accessToken;
+    cs = await session('customer', cs.refreshToken);
+    ws = await session('worker', ws.refreshToken);
+    a.send('reauth', { accessToken: cs.accessToken });
+    b.send('reauth', { accessToken: ws.accessToken });
+    assert.deepEqual(await a.read('reauthenticated'), { type: 'call:reauthenticated' });
+    assert.deepEqual(await b.read('reauthenticated'), { type: 'call:reauthenticated' });
+    // No role switch, account switch, malformed credential or expiry rollback.
+    for (const accessToken of [signAccessToken(c, 'worker'), signAccessToken('other', 'customer'),
+      'invalid', previous]) {
+      a.send('reauth', { accessToken });
+      assert.equal((await a.read('error')).reason, 'unauthorized');
+    }
+    elapsed += 2 * 60000;
+    a.send('reauth', { accessToken: previous });
+    assert.equal((await a.read('error')).reason, 'unauthorized');
+    for (const [from, to] of [[a, b], [b, a]]) {
+      from.send('ice', { ...longCall, candidate });
+      assert.equal((await to.read('ice')).callId, longCall.callId);
+    }
+  }
+  // A different socket, even for this customer, cannot extend the pinned session.
+  elapsed = 42 * 60000;
+  cs = await session('customer', cs.refreshToken);
+  await connect('customer', c, cs.accessToken);
+  ws = await session('worker', ws.refreshToken);
+  b.send('reauth', { accessToken: ws.accessToken });
+  await b.read('reauthenticated');
+  elapsed += 2 * 60000;
+  assert.equal((await b.read('ended')).reason, 'disconnected');
+  assert.equal((await a.read('ended')).reason, 'disconnected');
+  const expired = once(a.socket, 'close', { signal: AbortSignal.timeout(3000) });
+  a.send('reauth', { accessToken: cs.accessToken });
+  assert.equal((await expired)[0], 4401);
   console.log('test_calls: OK');
 } finally {
+  Date.now = realNow;
   for (const socket of sockets) socket.terminate();
   await new Promise<void>(resolve => server.close(() => resolve()));
   db.close();

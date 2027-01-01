@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { TokenIdentity } from './authCore.js';
+import { verifyAccessToken, type TokenIdentity } from './authCore.js';
 import { identityFromUpgrade } from './ws.js';
 
-type Peer = { socket: WebSocket; who: TokenIdentity; valid: () => boolean };
+type Peer = { socket: WebSocket; who: TokenIdentity };
 type Call = { id: string; bookingId: string; caller: Peer; callee: Peer;
   state: 'ringing' | 'accepted' | 'offered' | 'answered'; deadline: number };
 type Frame = Record<string, unknown>;
 const key = (p: TokenIdentity) => p.role + ':' + p.sub;
 const text = (x: unknown, max: number): x is string =>
   typeof x === 'string' && x.length <= max && x.trim().length > 0;
+// Only signed, verified expiry times are cached. Keep the original socket pinned.
+function valid(p: Peer) {
+  return p.socket.readyState === WebSocket.OPEN && Date.now() < (p.who.expiresAt ?? 0);
+}
 function send(p: Peer, type: string, data: Frame = {}) {
   if (p.socket.readyState !== WebSocket.OPEN) return;
   p.socket.send(JSON.stringify({ type: 'call:' + type, ...data }));
@@ -48,21 +52,29 @@ export function callSockets(db: DatabaseSync, ringMs = 30000) {
   function check(call: Call) {
     const other = opposite(call.bookingId, call.caller.who);
     if (!other || key(other) !== key(call.callee.who)) return finish(call, 'closed');
-    if (!call.caller.valid() || !call.callee.valid()) return finish(call, 'disconnected');
+    if (!valid(call.caller) || !valid(call.callee)) return finish(call, 'disconnected');
     if (Date.now() >= call.deadline) return finish(call, 'timeout');
     return true;
   }
   function handle(p: Peer, m: Frame) {
     const fail = (reason: string) => send(p, 'error', { reason });
-    if (!p.valid()) return p.socket.close(4401, 'Unauthorized');
+    if (!valid(p)) return p.socket.close(4401, 'Unauthorized');
     const current = active.get(key(p.who));
+    if (m.type === 'call:reauth') {
+      const next = text(m.accessToken, 4096) ? verifyAccessToken(m.accessToken) : null;
+      if (!next?.expiresAt || key(next) !== key(p.who) || next.expiresAt < (p.who.expiresAt ?? 0))
+        return fail('unauthorized');
+      if (current && !check(current)) return;
+      p.who = next;
+      return send(p, 'reauthenticated');
+    }
     if (m.type === 'call:invite') {
       if (!text(m.bookingId, 256)) return fail('invalid');
       const who = opposite(m.bookingId, p.who);
       if (!who) return fail('unavailable');
       if (current || active.has(key(who))) return fail('busy');
       // Pin signaling to one device. A sibling socket cannot answer or relay ICE.
-      const callee = [...(peers.get(key(who)) ?? [])].reverse().find(peer => peer.valid());
+      const callee = [...(peers.get(key(who)) ?? [])].reverse().find(valid);
       if (!callee) return fail('offline');
       const call: Call = { id: randomUUID(), bookingId: m.bookingId, caller: p, callee,
         state: 'ringing', deadline: Date.now() + ringMs };
@@ -113,9 +125,8 @@ export function callSockets(db: DatabaseSync, ringMs = 30000) {
   let timer: NodeJS.Timeout | undefined;
   sockets.on('connection', (socket, req) => {
     const who = identityFromUpgrade(req);
-    if (!who) return socket.close(4401, 'Unauthorized');
-    const p: Peer = { socket, who, valid: () => socket.readyState === WebSocket.OPEN &&
-      !!identityFromUpgrade(req) };
+    if (!who?.expiresAt) return socket.close(4401, 'Unauthorized');
+    const p: Peer = { socket, who };
     const k = key(who);
     const set = peers.get(k) ?? new Set<Peer>();
     set.add(p);
