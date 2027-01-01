@@ -7,9 +7,11 @@ import { readSession } from './auth/sessionStore';
 import { isDemoMode } from './demoMode';
 
 async function authHeaders(): Promise<Record<string, string>> {
+  // A demo request must not reach the backend, even without an Authorization header.
+  if (isDemoMode()) throw new Error('Customer API unavailable in standalone demo');
   const session = await readSession();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (!isDemoMode() && session?.accessToken && !session.accessToken.startsWith('mock-')) {
+  if (session?.accessToken && !session.accessToken.startsWith('mock-')) {
     headers.Authorization = `Bearer ${session.accessToken}`;
   }
   return headers;

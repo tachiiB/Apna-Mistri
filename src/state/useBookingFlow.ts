@@ -296,8 +296,11 @@ export function useBookingFlow(
           missedReplies: 0,
           job: newJob(),
         });
-        if (booking.serverBookingId || (booking.type === 'urgent' && isDemoMode())) {
+        if (booking.serverBookingId || isDemoMode()) {
           if (booking.status === 'confirmed') onConfirmed(id);
+          else if (!booking.serverBookingId && booking.type === 'scheduled') {
+            later(() => workerAnswersRequest(id), DEMO_ANSWER_MS);
+          }
           return id;
         }
         const createOnServer = (attempt: number) => {
@@ -318,11 +321,7 @@ export function useBookingFlow(
               if (booking.status === 'confirmed') onConfirmed(id);
             })
             .catch(() => {
-              if (isDemoMode()) {
-                // Explicit demo mode only: standalone simulated behaviour.
-                if (booking.status === 'confirmed') onConfirmed(id);
-                else later(() => workerAnswersRequest(id), DEMO_ANSWER_MS);
-              } else if (attempt < 5) {
+              if (attempt < 5) {
                 // No fake replies: retry the real create (idempotency key
                 // makes a retry after a lost response safe).
                 later(() => createOnServer(attempt + 1), Math.min(2000 * attempt, 15000));
@@ -371,12 +370,12 @@ export function useBookingFlow(
             t('Would {price} work for you?', { price: formatPkr(amountPkr) }),
           ),
         });
-        bookingsApi.counter(id, amountPkr).catch(() => {});
-        if (isDemoMode() && !isLiveBooking(id)) later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
+        if (!isDemoMode()) bookingsApi.counter(id, amountPkr).catch(() => {});
+        else if (!isLiveBooking(id)) later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
       },
       endNegotiation: (id: string) => {
         if (accepting.has(id) || read(id)?.status !== 'negotiating') return;
-        bookingsApi.endNegotiation(id).catch(() => {});
+        if (!isDemoMode()) bookingsApi.endNegotiation(id).catch(() => {});
         patch(id, {
           status: 'ended',
           offer: null,
@@ -435,7 +434,9 @@ export function useBookingFlow(
         // The chat closes with the job.
         const booking = read(id);
         if (!booking || isClosed(booking) || booking.job.stage === 'completed') return;
-        bookingsApi.sendMessage(id, text, image?.dataUrl || image?.uri || '').catch(() => {});
+        if (!isDemoMode()) {
+          bookingsApi.sendMessage(id, text, image?.dataUrl || image?.uri || '').catch(() => {});
+        }
         patch(id, { messages: say(id, 'customer', text, image) });
       },
       /** A worker update or the server acknowledgement of a customer time action. */

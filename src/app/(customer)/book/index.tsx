@@ -17,17 +17,17 @@ export default function SetupRoute() {
   const startSearch = async () => {
     const description = search.description.trim();
     if (search.type === 'urgent' && search.category) {
-      try {
+      let offers = sampleWorkers;
+      if (!isDemoMode()) {
         const nearby = await workersApi.findNearby({
           category: search.category,
           location: search.location || profile.address,
           coords: search.coords,
           description,
-        });
-        update({ description, offers: nearby.length ? nearby.map((n) => n.worker) : isDemoMode() ? sampleWorkers : [] });
-      } catch {
-        update({ description, offers: isDemoMode() ? sampleWorkers : [] });
+        }).catch(() => []);
+        offers = nearby.map((n) => n.worker);
       }
+      update({ description, offers });
       router.push('/book/offers');
     } else {
       update({ description, slot: null });

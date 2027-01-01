@@ -13,7 +13,7 @@ import type { Category } from '../data/categories';
 import { firstName, type Worker } from '../data/workers';
 import { colors, createStyles, radii, scale, spacing } from '../theme';
 import { workersApi } from '../services/workers';
-import { hourSlots, type TimeSlot } from '../utils/bookingTimes';
+import type { TimeSlot } from '../utils/bookingTimes';
 
 type Props = {
   worker: Worker;
@@ -38,8 +38,7 @@ export function WorkerProfileScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const name = firstName(worker);
-  // Really-free slots from the server. Empty until it answers; an empty
-  // answer means no free slots (never invent availability).
+  // Only show availability returned for this search.
   const [slots, setSlots] = useState<TimeSlot[]>([]);
   const selectedRef = useRef(selected);
   const onSelectRef = useRef(onSelect);
@@ -50,15 +49,12 @@ export function WorkerProfileScreen({
   useEffect(() => {
     let cancelled = false;
     workersApi
-      .freeSlots(worker.id, searchWindow.day)
-      .then((free) => {
+      .freeSlots(worker.id, searchWindow)
+      .then((inWindow) => {
         if (cancelled) return;
-        const inWindow = hourSlots(searchWindow).filter((slot) =>
-          free.some((f) => f.day === slot.day && f.from === slot.from),
-        );
         setSlots(inWindow);
         const sel = selectedRef.current;
-        if (sel && !inWindow.some((slot) => slot.from === sel.from)) onSelectRef.current(null);
+        if (sel && !inWindow.some((slot) => slot.day === sel.day && slot.from === sel.from)) onSelectRef.current(null);
       })
       .catch(() => {});
     return () => {

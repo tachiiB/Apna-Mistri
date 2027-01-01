@@ -11,6 +11,6 @@ export type WorkersApi = {
    * reached.
    */
   findNearby: (search: { category: Category; location: string; coords?: Coordinates; description?: string }) => Promise<NearbyWorker[]>;
-  /** The worker's really-free one-hour slots that day (booked ones removed by the server). */
-  freeSlots: (workerId: string, day: string) => Promise<TimeSlot[]>;
+  /** Complete one-hour slots inside the chosen window, limited to server availability in live mode. */
+  freeSlots: (workerId: string, window: TimeSlot) => Promise<TimeSlot[]>;
 };

@@ -1,5 +1,6 @@
 import type { ImageSourcePropType } from 'react-native';
 import { sampleWorkers, type NearbyWorker } from '../../data/workers';
+import { hourSlots, type TimeSlot } from '../../utils/bookingTimes';
 import { fetchWithTimeout, getApiBaseUrl } from '../apiConfig';
 import type { WorkersApi } from './types';
 
@@ -51,10 +52,13 @@ export const realWorkersApi: WorkersApi = {
     }));
   },
 
-  async freeSlots(workerId, day) {
-    const qs = new URLSearchParams({ day }).toString();
+  async freeSlots(workerId, window) {
+    const qs = new URLSearchParams({ day: window.day }).toString();
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/workers/${workerId}/slots?${qs}`);
     if (!res.ok) throw new Error(`Free slots request failed (${res.status})`);
-    return (await res.json()) as { day: string; from: string; to: string }[];
+    const free = (await res.json()) as TimeSlot[];
+    return hourSlots(window).filter((slot) =>
+      free.some((f) => f.day === slot.day && f.from === slot.from),
+    );
   },
 };

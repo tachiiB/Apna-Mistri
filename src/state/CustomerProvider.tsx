@@ -175,6 +175,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   }, [addBookingRecord, patchBookingRecord, readBookingRecord]);
 
   useEffect(() => {
+    if (isDemoMode()) return;
     let active = true;
     loadCustomerData()
       .then(({ bookings, supportQueries }) => {
