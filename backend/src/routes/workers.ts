@@ -142,8 +142,12 @@ function freeSlots(row: Schedule, day: string, window?: Pick<Slot, 'from' | 'to'
   if (open === null || close === null || from === null || to === null) return [];
   const busy = (JSON.parse(row.busy) as [string, string][]).map(([a, b]) => [parseClock(a), parseClock(b)]);
   const slots: Slot[] = [];
-  const start = Math.ceil(Math.max(open, from) / 60) * 60;
-  for (let at = start; at + 60 <= Math.min(close, to); at += 60) {
+  // The day picker accepts :00 and :30. A selected window advances in full hours from its start.
+  if (window && from % 30 !== 0) return [];
+  const step = window ? 60 : 30;
+  const start = window ? from + Math.max(0, Math.ceil((open - from) / step)) * step
+    : Math.ceil(open / step) * step;
+  for (let at = start; at + 60 <= Math.min(close, to); at += step) {
     if (isSlotFree(busy, at, at + 60)) {
       slots.push({ day, from: clock(at), to: clock(at + 60) });
     }
@@ -154,6 +158,9 @@ function freeSlots(row: Schedule, day: string, window?: Pick<Slot, 'from' | 'to'
 function firstWindow(slots: Slot[]) {
   if (!slots.length) return null;
   const first = { ...slots[0] };
-  for (let i = 1; i < slots.length && slots[i].from === first.to; i++) first.to = slots[i].to;
+  // Extend only by complete hours selectable from the first available start.
+  for (const slot of slots) {
+    if (slot.from === first.to) first.to = slot.to;
+  }
   return first;
 }

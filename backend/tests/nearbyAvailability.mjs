@@ -143,3 +143,37 @@ test('scheduled results use the selected day and show each worker’s actual fir
     !view.scheduled.workers.some(item => item.id === worker), 'fully booked worker removed');
   assert.equal(await windowFor({ ...window, to: '11:00 AM' }), null);
 });
+
+test('half-hour search keeps the requested grid, including across noon', async t => {
+  const day = days[1];
+  reserve(t, day, '9:30 AM', '10:30 AM', '9:00 AM', '6:00 PM');
+  const window = { day, from: '10:30 AM', to: '12:30 PM' };
+  assert.deepEqual(await nearby().freeSlots(worker, window), [
+    { day, from: '10:30 AM', to: '11:30 AM' },
+    { day, from: '11:30 AM', to: '12:30 PM' },
+  ]);
+  assert.deepEqual(await windowFor(window), window);
+  const view = await openSearch();
+  view.setup.onChange({ scheduledWindow: window });
+  await until(() => view.scheduled.firstSlots.get(worker)?.from === window.from, 'half-hour search');
+  const whole = { day, from: '10:00 AM', to: '12:00 PM' };
+  assert.deepEqual(await nearby().freeSlots(worker, whole), [{ ...whole, from: '11:00 AM' }]);
+});
+
+test('half-hour choices never overlap a job or exceed opening hours', async t => {
+  const day = days[2];
+  reserve(t, day, '10:00 AM', '11:00 AM', '9:00 AM', '1:00 PM');
+  const window = { day, from: '8:30 AM', to: '1:30 PM' };
+  const only = { day, from: '11:30 AM', to: '12:30 PM' };
+  assert.deepEqual(await nearby().freeSlots(worker, window), [only]);
+  assert.deepEqual(await windowFor(window), only);
+  assert.equal(await windowFor({ ...window, to: '12:00 PM' }), null);
+});
+
+test('discovery and picker agree on a single remaining half-hour-aligned start', async t => {
+  const day = days[0];
+  reserve(t, day, '9:00 AM', '10:30 AM', '9:00 AM', '11:30 AM');
+  const last = { day, from: '10:30 AM', to: '11:30 AM' };
+  assert.deepEqual(await windowFor(), last);
+  assert.deepEqual(await nearby().freeSlots(worker, last), [last]);
+});
