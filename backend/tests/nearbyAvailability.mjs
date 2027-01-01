@@ -1,7 +1,7 @@
 // From backend/ after installing all three packages: node --import tsx tests/nearbyAvailability.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apps, base, mount, tokens, until, worker } from './providerFixture.mjs';
+import { apps, base, customer, db, mount, tokens, until, worker } from './providerFixture.mjs';
 
 const app = apps.customer;
 const { createElement: h } = app('react');
@@ -84,4 +84,62 @@ test('no free windows uses the existing empty result, urgent offers still use ne
   await view.setup.onSearch();
   await until(() => view.search.offers.length === 1, 'urgent offers');
   assert.deepEqual(view.search.offers, [off.worker]);
+});
+
+const { bookableDays, formatDay } = app('./src/utils/bookingTimes.ts');
+const days = bookableDays(new Date()).map(formatDay);
+const nearby = () => app('./src/services/workers/index.ts').workersApi;
+
+function reserve(t, day, from, to, open = from, close = to) {
+  const weekday = day.split(',')[0];
+  db.prepare('INSERT OR REPLACE INTO worker_availability VALUES (?, ?, 1, ?, ?)')
+    .run(worker, weekday, open, close);
+  db.prepare(`INSERT INTO bookings
+    (id, customer_id, worker_id, category, mode, location, latitude, longitude,
+     slot_day, slot_from, slot_to, description, status, created_at)
+    VALUES ('reserved', ?, ?, 'Plumber', 'scheduled', 'Lahore', 31, 74, ?, ?, ?, 'Tap', 'confirmed', ?)`)
+    .run(customer, worker, day, from, to, new Date().toISOString());
+  t.after(() => {
+    db.prepare("DELETE FROM bookings WHERE id = 'reserved'").run();
+    db.prepare('DELETE FROM worker_availability WHERE worker_id = ? AND weekday = ?').run(worker, weekday);
+  });
+}
+
+async function windowFor(window) {
+  const workers = await nearby().findNearby({ ...search, window });
+  return workers.find(r => r.worker.id === worker).free;
+}
+
+test('fully booked today stays eligible for urgent requests but advertises no free time', async t => {
+  const day = days[0];
+  reserve(t, day, '10:00 AM', '11:00 AM');
+  assert.deepEqual(await nearby().freeSlots(worker, { day, from: '10:00 AM', to: '11:00 AM' }), []);
+  assert.equal(await windowFor(), null);
+  const view = await openSearch();
+  assert.ok(!view.find.result.workers.some(r => r.worker.id === worker));
+});
+
+test('a free window cannot span a reservation and released time is available again', async t => {
+  const day = days[0];
+  reserve(t, day, '11:00 AM', '12:00 PM', '9:00 AM', '2:00 PM');
+  assert.deepEqual(await windowFor(), { day, from: '9:00 AM', to: '11:00 AM' });
+  for (const change of ["status = 'cancelled'", "status = 'confirmed', job_stage = 'completed'",
+    "job_stage = 'confirmed', mode = 'urgent'"]) {
+    db.exec("UPDATE bookings SET " + change + " WHERE id = 'reserved'");
+    assert.deepEqual(await windowFor(), { day, from: '9:00 AM', to: '2:00 PM' });
+  }
+});
+
+test('scheduled results use the selected day and show each worker’s actual first free hour', async t => {
+  const day = days[1];
+  reserve(t, day, '10:00 AM', '11:00 AM', '9:00 AM', '2:00 PM');
+  const window = { day, from: '10:00 AM', to: '12:00 PM' };
+  assert.deepEqual(await windowFor(window), { ...window, from: '11:00 AM' });
+  const view = await openSearch();
+  await until(() => view.scheduled.workers.some(item => item.id === worker), 'partial match');
+  assert.equal(view.scheduled.firstSlots.get(worker).from, '11:00 AM');
+  view.setup.onChange({ scheduledWindow: { ...window, to: '11:00 AM' } });
+  await until(() => view.scheduled.workers.length &&
+    !view.scheduled.workers.some(item => item.id === worker), 'fully booked worker removed');
+  assert.equal(await windowFor({ ...window, to: '11:00 AM' }), null);
 });

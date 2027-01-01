@@ -28,13 +28,18 @@ type ApiNearbyRow = {
 };
 
 export const realWorkersApi: WorkersApi = {
-  async findNearby({ category, location, coords, description }): Promise<NearbyWorker[]> {
+  async findNearby({ category, location, coords, description, window }): Promise<NearbyWorker[]> {
     const params: Record<string, string> = { category, location };
     if (coords) {
       params.lat = String(coords.latitude);
       params.lon = String(coords.longitude);
     }
     if (description) params.description = description;
+    if (window) {
+      params.day = window.day;
+      params.from = window.from;
+      params.to = window.to;
+    }
     const qs = new URLSearchParams(params).toString();
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/workers/nearby?${qs}`);
     if (!res.ok) {

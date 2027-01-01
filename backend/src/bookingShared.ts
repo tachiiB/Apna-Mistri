@@ -36,18 +36,20 @@ export function parseClock(t: string): number | null {
   return ((h % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + min;
 }
 
+export const ACTIVE_SCHEDULE = "mode = 'scheduled' AND status = 'confirmed' AND job_stage <> 'completed'";
+
+export function isSlotFree(busy: (number | null)[][], start: number, end: number) {
+  return busy.every(([a, b]) => a !== null && b !== null && (end <= a || start >= b));
+}
+
 /** Same half-open intervals as WorkerProvider.findConflict. Urgent jobs have no reserved time. */
 export function scheduleFree(db: DatabaseSync, worker: string, day: string, from: string, to: string) {
   const start = parseClock(from), end = parseClock(to);
   if (start === null || end === null || start >= end) return false;
   const busy = db.prepare(`SELECT slot_from, slot_to FROM bookings
-    WHERE worker_id = ? AND slot_day = ? AND mode = 'scheduled'
-      AND status = 'confirmed' AND job_stage <> 'completed'`).all(worker, day) as
+    WHERE worker_id = ? AND slot_day = ? AND ${ACTIVE_SCHEDULE}`).all(worker, day) as
     { slot_from: string; slot_to: string }[];
-  return busy.every(row => {
-    const a = parseClock(row.slot_from), b = parseClock(row.slot_to);
-    return a !== null && b !== null && (end <= a || start >= b);
-  });
+  return isSlotFree(busy.map(row => [parseClock(row.slot_from), parseClock(row.slot_to)]), start, end);
 }
 
 /** Lock before checking the calendar. Both accept paths commit only the proposal they read. */

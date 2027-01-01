@@ -10,7 +10,7 @@ export type WorkersApi = {
    * distances and the order; the app shows the list as it comes. Rejects when the server cannot be
    * reached.
    */
-  findNearby: (search: { category: Category; location: string; coords?: Coordinates; description?: string }) => Promise<NearbyWorker[]>;
+  findNearby: (search: { category: Category; location: string; coords?: Coordinates; description?: string; window?: TimeSlot }) => Promise<NearbyWorker[]>;
   /** Complete one-hour slots inside the chosen window, limited to server availability in live mode. */
   freeSlots: (workerId: string, window: TimeSlot) => Promise<TimeSlot[]>;
 };

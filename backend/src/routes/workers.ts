@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
+import { ACTIVE_SCHEDULE, isSlotFree, parseClock } from '../bookingShared.js';
 import { GeoKDTree } from '../kdtree.js';
 import { estimateFairPrice } from '../priceModel.js';
 
@@ -48,13 +49,17 @@ export function createWorkersRouter(db: DatabaseSync): Router {
       return;
     }
 
+    const day = String(req.query.day || formatDay(new Date()));
+    const window = req.query.from || req.query.to
+      ? { from: String(req.query.from || ''), to: String(req.query.to || '') }
+      : undefined;
     const rows = db
       .prepare(
-        `SELECT id, name, area, latitude, longitude, rating, jobs, years_experience, offer_pkr, phone
-         FROM workers
-         WHERE category = ? AND verified = 1 AND status = 'approved' AND available = 1`,
+        `SELECT w.id, w.name, w.area, w.latitude, w.longitude, w.rating, w.jobs, w.years_experience,
+                w.offer_pkr, ${SCHEDULE}
+         WHERE w.category = ? AND w.verified = 1 AND w.status = 'approved' AND w.available = 1`,
       )
-      .all(category) as Array<{
+      .all(day, day.split(',')[0].trim(), category) as Array<Schedule & {
       id: string;
       name: string;
       area: string;
@@ -64,13 +69,11 @@ export function createWorkersRouter(db: DatabaseSync): Router {
       jobs: number;
       years_experience: number;
       offer_pkr: number;
-      phone: string;
     }>;
 
     const [custLat, custLon] = resolveCoords(location, lat, lon);
     const tree = new GeoKDTree(rows);
     const nearest = tree.kNearest(custLat, custLon, rows.length);
-    const todayStr = formatDay(new Date());
 
     const results = nearest.map(({ point, distanceKm }) => {
       const fair = estimateFairPrice({
@@ -91,7 +94,7 @@ export function createWorkersRouter(db: DatabaseSync): Router {
         area: point.area,
         distanceKm,
         priceRange: [fair.minPkr, fair.maxPkr],
-        free: freeWindow(db, point.id, todayStr),
+        free: firstWindow(freeSlots(point, day, window, !window)),
       };
     });
 
@@ -103,68 +106,54 @@ export function createWorkersRouter(db: DatabaseSync): Router {
     const workerId = req.params.id;
     const day = String(req.query.day || formatDay(new Date()));
 
-    const worker = db.prepare('SELECT id FROM workers WHERE id = ?').get(workerId);
+    const worker = db.prepare(`SELECT ${SCHEDULE} WHERE w.id = ?`)
+      .get(day, day.split(',')[0].trim(), workerId) as Schedule | undefined;
     if (!worker) {
       res.status(404).json({ error: 'Worker not found' });
       return;
     }
-    const fmtH = (h: number) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 || h === 24 ? 'AM' : 'PM'}`;
-    let allSlots = Array.from({ length: 16 }, (_, i) => ({ from: fmtH(6 + i), to: fmtH(7 + i) }));
-    // Worker's own weekly schedule wins when saved: off day = no slots,
-    // otherwise hourly slots inside their working hours.
-    const weekday = day.split(',')[0].trim();
-    const schedule = db
-      .prepare('SELECT working, from_time, to_time FROM worker_availability WHERE worker_id = ? AND weekday = ?')
-      .get(workerId, weekday) as { working: number; from_time: string; to_time: string } | undefined;
-    if (schedule) {
-      if (schedule.working !== 1) {
-        res.json([]);
-        return;
-      }
-      const parseHour = (t: string) => {
-        const m = t.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
-        if (!m) return null;
-        let h = Number(m[1]) % 12;
-        if ((m[3] || '').toUpperCase() === 'PM') h += 12;
-        return h;
-      };
-      const fmt = (h: number) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 || h === 24 ? 'AM' : 'PM'}`;
-      const start = parseHour(schedule.from_time);
-      const end = parseHour(schedule.to_time);
-      if (start !== null && end !== null && end > start) {
-        allSlots = Array.from({ length: end - start }, (_, i) => ({ from: fmt(start + i), to: fmt(start + i + 1) }));
-      }
-    }
-
-    const taken = db
-      .prepare(
-        `SELECT slot_from, slot_to FROM bookings
-         WHERE worker_id = ? AND slot_day = ? AND status = 'confirmed'`,
-      )
-      .all(workerId, day) as Array<{ slot_from: string; slot_to: string }>;
-    const mins = (t: string) => {
-      const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(t.trim());
-      return m ? ((Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : null;
-    };
-    const freeSlots = allSlots
-      .filter((s) => !taken.some((r) => {
-        const a = mins(s.from), b = mins(s.to), c = mins(r.slot_from), d = mins(r.slot_to);
-        return a !== null && b !== null && c !== null && d !== null && a < d && c < b;
-      }))
-      .map((s) => ({ day, ...s }));
-    res.json(freeSlots);
+    res.json(freeSlots(worker, day));
   });
 
   return router;
 }
 
-/** Today's real free window: weekly schedule minus confirmed bookings; null if off/full. */
-function freeWindow(db: DatabaseSync, workerId: string, day: string) {
-  const weekday = day.split(',')[0].trim();
-  const sched = db.prepare('SELECT working, from_time, to_time FROM worker_availability WHERE worker_id = ? AND weekday = ?')
-    .get(workerId, weekday) as { working: number; from_time: string; to_time: string } | undefined;
-  if (sched && sched.working !== 1) return null;
-  const from = sched?.from_time || '9:00 AM';
-  const to = sched?.to_time || '8:00 PM';
-  return { day, from, to };
+// One statement per search. The indexed subquery only reads this worker's active day.
+const SCHEDULE = `a.working, a.from_time, a.to_time,
+  (SELECT json_group_array(json_array(slot_from, slot_to)) FROM bookings
+   WHERE worker_id = w.id AND slot_day = ? AND ${ACTIVE_SCHEDULE}) AS busy
+  FROM workers w LEFT JOIN worker_availability a ON a.worker_id = w.id AND a.weekday = ?`;
+
+type Schedule = { working: number | null; from_time: string | null; to_time: string | null; busy: string };
+type Slot = { day: string; from: string; to: string };
+
+function clock(minutes: number) {
+  const h = Math.floor(minutes / 60);
+  return `${h % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+function freeSlots(row: Schedule, day: string, window?: Pick<Slot, 'from' | 'to'>, nearby = false) {
+  if (row.working === 0) return [];
+  // Keep the existing defaults for discovery and for explicit slot searches.
+  const open = parseClock(row.from_time ?? (nearby ? '9:00 AM' : '6:00 AM'));
+  const close = parseClock(row.to_time ?? (nearby ? '8:00 PM' : '10:00 PM'));
+  const from = window ? parseClock(window.from) : open;
+  const to = window ? parseClock(window.to) : close;
+  if (open === null || close === null || from === null || to === null) return [];
+  const busy = (JSON.parse(row.busy) as [string, string][]).map(([a, b]) => [parseClock(a), parseClock(b)]);
+  const slots: Slot[] = [];
+  const start = Math.ceil(Math.max(open, from) / 60) * 60;
+  for (let at = start; at + 60 <= Math.min(close, to); at += 60) {
+    if (isSlotFree(busy, at, at + 60)) {
+      slots.push({ day, from: clock(at), to: clock(at + 60) });
+    }
+  }
+  return slots;
+}
+
+function firstWindow(slots: Slot[]) {
+  if (!slots.length) return null;
+  const first = { ...slots[0] };
+  for (let i = 1; i < slots.length && slots[i].from === first.to; i++) first.to = slots[i].to;
+  return first;
 }

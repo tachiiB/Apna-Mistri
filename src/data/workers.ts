@@ -22,7 +22,7 @@ export type NearbyWorker = {
   /** Where the worker is based, e.g. "Raiwind, Lahore". */
   area: string;
   distanceKm: number;
-  /** Today's window is null on a day off. Other dates can still be bookable. */
+  /** First free window on the requested day, null when off or fully booked. */
   free: TimeSlot | null;
 };
 

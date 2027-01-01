@@ -16,13 +16,14 @@ import type { Category } from '../data/categories';
 import type { Worker } from '../data/workers';
 import type { Search } from '../data/search';
 import { createStyles, colors, radii, scale, spacing } from '../theme';
-import { hourSlots } from '../utils/bookingTimes';
+import type { TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
 
 type Props = {
   search: Search;
   category: Category;
   workers: Worker[];
+  firstSlots: Map<string, TimeSlot>;
   /** The worker who just declined. A sheet tells the customer first. */
   declinedBy: Worker | null;
   onDismissDeclined: () => void;
@@ -36,6 +37,7 @@ export function WorkersScreen({
   search,
   category,
   workers,
+  firstSlots,
   declinedBy,
   onDismissDeclined,
   onBack,
@@ -43,7 +45,6 @@ export function WorkersScreen({
   onViewProfile,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const firstSlot = hourSlots(search.scheduledWindow)[0];
   const closedReason = (worker: Worker) =>
     search.closed.find(({ workerId }) => workerId === worker.id)?.reason;
   const left = workers.filter((worker) => !closedReason(worker)).length;
@@ -79,6 +80,7 @@ export function WorkersScreen({
         </AppText>
         {workers.map((worker) => {
           const reason = closedReason(worker);
+          const firstSlot = firstSlots.get(worker.id);
           return (
             <Card key={worker.id} style={[styles.card, reason && styles.cardClosed]}>
               <WorkerSummary
@@ -87,7 +89,7 @@ export function WorkersScreen({
                 category={category}
                 closed={reason && (reason === 'declined' ? t('Declined') : t('Request ended'))}
               />
-              {reason ? (
+              {reason || !firstSlot ? (
                 <AppText style={styles.closedText}>{t('Not available for this request')}</AppText>
               ) : (
                 <>
