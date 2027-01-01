@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { WsHub } from '../ws.js';
+import { isValidPhoto } from './bookings.js';
 
 /**
  * Admin API on the unified backend (same DB customer/worker apps use).
@@ -579,7 +580,9 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     const { audience, t, row } = found;
     const messages = (db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? ORDER BY id ASC`).all(row.id) as any[])
       .map((m) => ({ id: m.id, conversationId: row.id, senderType: m.sender, senderId: m.sender === 'admin' ? 'admin' : row[t.participant],
-        senderName: m.sender === 'admin' ? 'Admin' : row.participant_name, body: m.text, readAt: m.read_at, createdAt: m.created_at }));
+        senderName: m.sender === 'admin' ? 'Admin' : row.participant_name, body: m.text,
+        photoUrl: m.photo_url && isValidPhoto(m.photo_url) ? m.photo_url : undefined,
+        readAt: m.read_at, createdAt: m.created_at }));
     let booking: any = null;
     if (row.booking_id) booking = db.prepare('SELECT status, location FROM bookings WHERE id = ?').get(row.booking_id);
     res.json({ data: { ...convSummary(audience, row), bookingStatus: booking ? adminBookingStatus({ ...booking, job_stage: booking.job_stage }) : undefined,
@@ -652,8 +655,10 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
       audit(db, req, `support.${status}`, 'support', row.id, audience);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
-    if (wasPending && (status === 'open' || status === 'waiting')) {
-      const ev = { type: 'support:accepted', payload: { id: row.id, audience }, actor: 'admin' };
+    const accepted = wasPending && (status === 'open' || status === 'waiting');
+    if (accepted || status !== row.workflow_status) {
+      const ev = { type: accepted ? 'support:accepted' : 'support:status',
+        payload: { id: row.id, audience, status }, actor: 'admin' };
       if (audience === 'customer') hub.pushToCustomer(row.customer_id, ev); else hub.pushToWorker(row.worker_id, ev);
     }
     res.json({ data: { id: row.id, status } });

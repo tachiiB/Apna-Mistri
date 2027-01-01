@@ -478,7 +478,11 @@ function supportConversationRow(conversation) {
 
 function supportMessageBubble(message) {
   const adminMessage = message.senderType === 'admin';
-  return '<div class="support-message-row ' + (adminMessage ? 'is-admin' : '') + '"><div class="support-message"><p>' + escapeHtml(message.body) + '</p><small>' + escapeHtml(adminMessage ? 'Admin' : message.senderName) + ' · ' + escapeHtml(new Date(String(message.createdAt).replace(' ', 'T') + (String(message.createdAt).endsWith('Z') ? '' : 'Z')).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</small></div></div>';
+  const photo = /^data:image\/(jpeg|png|webp);base64,/.test(message.photoUrl || '')
+    ? '<img src="' + escapeHtml(message.photoUrl) + '" alt="Support photo" loading="lazy" decoding="async">'
+    : '';
+  const body = message.body ? '<p>' + escapeHtml(message.body) + '</p>' : '';
+  return '<div class="support-message-row ' + (adminMessage ? 'is-admin' : '') + '"><div class="support-message">' + photo + body + '<small>' + escapeHtml(adminMessage ? 'Admin' : message.senderName) + ' · ' + escapeHtml(new Date(String(message.createdAt).replace(' ', 'T') + (String(message.createdAt).endsWith('Z') ? '' : 'Z')).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</small></div></div>';
 }
 
 function supportThreadPanel() {

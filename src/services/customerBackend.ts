@@ -278,6 +278,8 @@ export const customerDataApi = {
   },
 };
 
+export const supportReadOnly = (workflow: unknown) => workflow === 'resolved' || workflow === 'closed';
+
 export const supportApi = {
   async submitQuery(category: string, details: string): Promise<{ id: string; status: string }> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support`, {
@@ -289,13 +291,17 @@ export const supportApi = {
     return (await res.json()) as { id: string; status: string };
   },
 
-  async sendMessage(queryId: string, text: string) {
+  async sendMessage(queryId: string, text: string, photoUrl = ''): Promise<Record<string, unknown> | null> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support/${queryId}/messages`, {
       method: 'POST',
       headers: await authHeaders(),
-      body: JSON.stringify({ sender: 'customer', text }),
+      body: JSON.stringify({ sender: 'customer', text, photoUrl }),
     });
+    if (res.status === 409) return null;
     if (!res.ok) throw new Error(`Support message failed (${res.status})`);
-    return res.json();
+    const row = await res.json();
+    if (row?.query_id !== queryId || row.sender !== 'customer' || typeof row.id !== 'number')
+      throw new Error('Support message does not match this query.');
+    return row;
   },
 };

@@ -11,6 +11,7 @@ import {
   customerDataApi,
   registerSupportReference,
   registerServerBooking,
+  supportReadOnly,
   type ServerBookingRow,
 } from './customerBackend';
 
@@ -25,7 +26,7 @@ const AVATAR_BY_ID: Record<string, ImageSourcePropType> = {
 const str = (v: unknown, fallback = '') => (v === null || v === undefined ? fallback : String(v));
 const num = (v: unknown, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
 
-function toMessage(row: Record<string, unknown>, from: ChatMessage['from']): ChatMessage {
+export function toMessage(row: Record<string, unknown>, from: ChatMessage['from']): ChatMessage {
   const sentAt = Date.parse(str(row.created_at)) || Date.now();
   const photoUrl = str(row.photo_url);
   return {
@@ -145,6 +146,7 @@ export async function loadCustomerData(): Promise<{ bookings: Booking[]; support
         category: str(row.category, 'Other') as SupportCategory,
         details: str(row.details),
         status: accepted ? 'accepted' : 'submitted',
+        readOnly: supportReadOnly(row.workflow_status),
         referenceId: row.id,
         submittedAt: Date.parse(str(row.created_at)) || Date.now(),
         messages,

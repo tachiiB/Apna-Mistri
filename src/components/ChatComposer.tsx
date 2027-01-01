@@ -9,13 +9,14 @@ import { chooseImage } from '../utils/chooseImage';
 import { CameraIcon, SendIcon } from './workerIcons';
 
 type Props = {
+  readOnly?: boolean;
   placeholder: string;
   /** The text is empty when a photo is sent. */
   onSend: (text: string, image?: ChatImage) => void;
 };
 
 /** Camera button and message field, pinned to the bottom of a conversation. */
-export function ChatComposer({ placeholder, onSend }: Props) {
+export function ChatComposer({ readOnly = false, placeholder, onSend }: Props) {
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
 
@@ -24,7 +25,7 @@ export function ChatComposer({ placeholder, onSend }: Props) {
 
   const send = () => {
     const message = text.trim();
-    if (!message) return;
+    if (readOnly || !message) return;
     onSend(message);
     setText('');
   };
@@ -32,6 +33,7 @@ export function ChatComposer({ placeholder, onSend }: Props) {
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 9.8) }]}>
       <Pressable
+        disabled={readOnly}
         onPress={sendPhoto}
         hitSlop={12}
         accessibilityRole="button"
@@ -41,6 +43,7 @@ export function ChatComposer({ placeholder, onSend }: Props) {
         <CameraIcon size={19} color={colors.iconGrey} />
       </Pressable>
       <TextInput
+        editable={!readOnly}
         value={text}
         onChangeText={setText}
         onSubmitEditing={send}
@@ -53,6 +56,7 @@ export function ChatComposer({ placeholder, onSend }: Props) {
         style={styles.input}
       />
       <Pressable
+        disabled={readOnly}
         onPress={send}
         hitSlop={8}
         accessibilityRole="button"

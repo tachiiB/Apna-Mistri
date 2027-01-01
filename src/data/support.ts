@@ -27,6 +27,8 @@ export type SupportStatus = 'sending' | 'submitted' | 'accepted';
 export type SupportQuery = SupportQueryDraft & {
   id: string;
   status: SupportStatus;
+  /** An accepted chat stays readable after Admin resolves or closes it. */
+  readOnly?: boolean;
   /** Given by the server. Screens leave it out when there is none. */
   referenceId: string | null;
   submittedAt: number;

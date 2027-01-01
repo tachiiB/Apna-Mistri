@@ -390,6 +390,7 @@ export function mapSupportQuery(row: Row): SupportQuery {
     category: category as SupportCategory,
     details: str(row, 'details', 'description') ?? '',
     status: status === 'accepted' ? 'accepted' : 'submitted',
+    readOnly: row.workflow_status === 'resolved' || row.workflow_status === 'closed',
     referenceId: str(row, 'referenceId', 'reference_id', 'id') ?? null,
     submittedAt: Number.isFinite(at) ? at : Date.now(),
     messages: [],
@@ -493,7 +494,10 @@ export const workerApi = {
       method: 'POST',
       body: JSON.stringify({ sender: 'worker', text, photoUrl }),
     });
-    return mapMessage(asRow(data, 'message'));
+    const row = asRow(data, 'message');
+    if (row.query_id !== queryId || row.sender !== 'worker' || typeof row.id !== 'number')
+      throw new Error('Support message does not match this query.');
+    return mapMessage(row);
   },
 };
 

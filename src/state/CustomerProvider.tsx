@@ -17,7 +17,7 @@ import { useSupportFlow, type NotifySupport } from './useSupportFlow';
 
 type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' | 'applyWorkerMessage'> &
   Omit<ReturnType<typeof useJobFlow>, 'beginJob' | 'applyJobEvent' | 'applyWorkerLocation'> &
-  Omit<ReturnType<typeof useSupportFlow>, 'applySupportAccepted' | 'applyAdminMessage'> & {
+  Omit<ReturnType<typeof useSupportFlow>, 'applySupportStatus' | 'applyAdminMessage'> & {
     profile: CustomerProfile;
     saveProfile: (profile: CustomerProfile) => void;
     /** Newest first. */
@@ -124,7 +124,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const flow = useBookingFlow(store, notify, beginJob);
 
   const supportStore = useRecords<SupportQuery>();
-  const { applySupportAccepted, applyAdminMessage, ...support } = useSupportFlow(supportStore, notifySupport);
+  const { applySupportStatus, applyAdminMessage, ...support } = useSupportFlow(supportStore, notifySupport);
 
   // Saved bookings/support from the server (newest first from the API).
   const addBookingRecord = store.add;
@@ -160,10 +160,11 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
         else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);
         else if (event.type === 'worker:location') applyWorkerLocation(event);
-        else if (event.type === 'support:accepted') applySupportAccepted(event);
-        else if (event.type === 'support:message' && event.actor === 'admin') applyAdminMessage(event);
+        else if (event.type === 'support:accepted' || event.type === 'support:status' || event.type === 'connected') {
+          void applySupportStatus(event);
+        } else if (event.type === 'support:message' && event.actor === 'admin') applyAdminMessage(event);
       }),
-    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation, applySupportAccepted, applyAdminMessage],
+    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation, applySupportStatus, applyAdminMessage],
   );
 
   const targets = new Set([...store.records, ...supportStore.records].map(({ id }) => id));

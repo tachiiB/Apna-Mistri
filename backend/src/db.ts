@@ -272,7 +272,9 @@ function tableColumns(db: DatabaseSync, table: string) {
 function addColumnIfMissing(db: DatabaseSync, table: string, column: string, ddl: string) {
   if (!tableColumns(db, table).some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+    return true;
   }
+  return false;
 }
 
 function migrate(db: DatabaseSync) {
@@ -350,14 +352,18 @@ function migrate(db: DatabaseSync) {
            WHERE verification_status='pending' AND status != 'pending'`);
   addColumnIfMissing(db, 'bookings', 'cancellation_reason', "TEXT DEFAULT ''");
   for (const t of ['support_queries','worker_support_queries']) {
-    addColumnIfMissing(db, t, 'workflow_status', "TEXT NOT NULL DEFAULT 'open'");
+    // Only pre-workflow tickets need a default. Never reopen a closed ticket on startup.
+    if (addColumnIfMissing(db, t, 'workflow_status', "TEXT NOT NULL DEFAULT 'open'")) {
+      db.exec(`UPDATE ${t} SET workflow_status='waiting' WHERE status='accepted'`);
+    }
     addColumnIfMissing(db, t, 'booking_id', 'TEXT');
-    addColumnIfMissing(db, t, 'updated_at', 'TEXT');
+    if (addColumnIfMissing(db, t, 'updated_at', 'TEXT')) {
+      db.exec(`UPDATE ${t} SET updated_at=created_at`);
+    }
   }
-  db.exec(`UPDATE support_queries SET workflow_status = CASE WHEN status='accepted' THEN 'waiting' ELSE 'open' END,
-             updated_at = COALESCE(updated_at, created_at)`);
-  db.exec(`UPDATE worker_support_queries SET workflow_status = CASE WHEN status='accepted' THEN 'waiting' ELSE 'open' END,
-             updated_at = COALESCE(updated_at, created_at)`);
+  for (const t of ['support_messages', 'worker_support_messages']) {
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${t}_query ON ${t}(query_id, id)`);
+  }
   addColumnIfMissing(db, 'support_messages', 'read_at', 'TEXT');
   addColumnIfMissing(db, 'worker_support_messages', 'read_at', 'TEXT');
   addColumnIfMissing(db, 'ratings', 'moderation_status', "TEXT NOT NULL DEFAULT 'visible'");
