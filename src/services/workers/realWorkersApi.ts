@@ -1,16 +1,8 @@
-import type { ImageSourcePropType } from 'react-native';
-import { sampleWorkers, type NearbyWorker } from '../../data/workers';
+import type { NearbyWorker } from '../../data/workers';
+import { workerAvatar } from './avatar';
 import { hourSlots, type TimeSlot } from '../../utils/bookingTimes';
 import { fetchWithTimeout, getApiBaseUrl } from '../apiConfig';
 import type { WorkersApi } from './types';
-
-const AVATAR_BY_ID: Record<string, ImageSourcePropType> = {
-  'usman-ahmed': sampleWorkers[0].avatar,
-  'tariq-mahmood': sampleWorkers[1].avatar,
-  'bilal-hussain': sampleWorkers[2].avatar,
-  'rashid-ali': require('../../../assets/customer/rashid-ali.png'),
-  'asif-khan': require('../../../assets/customer/asif-khan.png'),
-};
 
 type ApiNearbyRow = {
   worker: {
@@ -21,6 +13,7 @@ type ApiNearbyRow = {
     yearsExperience: number;
     offerPkr: number;
     phone?: string;
+    profilePhoto?: string;
   };
   area: string;
   distanceKm: number;
@@ -49,7 +42,7 @@ export const realWorkersApi: WorkersApi = {
     return rows.map((r) => ({
       worker: {
         ...r.worker,
-        avatar: AVATAR_BY_ID[r.worker.id] ?? sampleWorkers[0].avatar,
+        avatar: workerAvatar(r.worker.profilePhoto),
       },
       area: r.area,
       distanceKm: r.distanceKm,

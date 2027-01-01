@@ -114,8 +114,6 @@ async function request(path: string, options: RequestInit = {}): Promise<unknown
   }
 }
 
-const FALLBACK_AVATAR = require('../../assets/bookings/ali-khan.jpg');
-
 function slotOf(row: Row, prefix: '' | 'proposed_' | 'proposed'): TimeSlot | null {
   const day = str(row, `${prefix}day`, prefix ? 'proposedDay' : 'slotDay', 'slot_day');
   const from = str(row, `${prefix}from`, prefix ? 'proposedFrom' : 'slotFrom', 'slot_from');
@@ -141,7 +139,7 @@ function receivedLabel(row: Row): string {
 export function mapRequest(row: Row): BookingRequest {
   const id = str(row, 'id', 'bookingId') ?? '';
   const photo = str(row, 'customer_photo', 'customerPhoto', 'profile_photo', 'avatar', 'photo');
-  const avatar = photo ? { uri: photo } : FALLBACK_AVATAR;
+  const avatar = photo?.trim() ? { uri: photo.trim() } : {};
   return {
     id,
     jobNumber: str(row, 'jobNumber', 'job_number', 'reference') ?? id.toUpperCase(),
@@ -343,7 +341,7 @@ export function mapProfile(data: unknown): WorkerProfileData {
     id: str(row, 'id'),
     name: str(row, 'name', 'full_name', 'fullName') ?? '',
     trade: str(row, 'trade', 'category') ?? '',
-    avatar: photo ? { uri: photo } : {},
+    avatar: photo?.trim() ? { uri: photo.trim() } : {},
     verified: bool(row, 'verified') ?? str(row, 'status') === 'approved',
     rating: num(row, 'rating') ?? 0,
     jobCount: num(row, 'jobs', 'jobCount', 'job_count'),

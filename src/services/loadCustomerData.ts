@@ -1,11 +1,10 @@
 import { coordinates } from '@apna-mistri/job-map/coordinates';
-import type { ImageSourcePropType } from 'react-native';
 
 import type { Booking, BookingStatus, TimeHold } from '../data/bookings';
 import type { Category } from '../data/categories';
 import { newJob, type ChatMessage, type JobStage } from '../data/job';
 import type { SupportCategory, SupportQuery } from '../data/support';
-import { sampleWorkers } from '../data/workers';
+import { workerAvatar } from './workers/avatar';
 import { formatClock } from '../utils/format';
 import {
   currentOffer,
@@ -15,14 +14,6 @@ import {
   supportReadOnly,
   type ServerBookingRow,
 } from './customerBackend';
-
-const AVATAR_BY_ID: Record<string, ImageSourcePropType> = {
-  'usman-ahmed': sampleWorkers[0].avatar,
-  'tariq-mahmood': sampleWorkers[1].avatar,
-  'bilal-hussain': sampleWorkers[2].avatar,
-  'rashid-ali': require('../../assets/customer/rashid-ali.png'),
-  'asif-khan': require('../../assets/customer/asif-khan.png'),
-};
 
 const str = (v: unknown, fallback = '') => (v === null || v === undefined ? fallback : String(v));
 const num = (v: unknown, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
@@ -72,7 +63,7 @@ export function bookingFromRow(row: ServerBookingRow, localId: string, messages:
   const worker = {
     id: str(row.worker_id),
     name: str(row.worker_name, 'Worker'),
-    avatar: AVATAR_BY_ID[str(row.worker_id)] ?? sampleWorkers[0].avatar,
+    avatar: workerAvatar(row.worker_photo),
     rating: num(row.worker_rating, 4.7),
     jobs: num(row.worker_jobs),
     yearsExperience: num(row.worker_years),
