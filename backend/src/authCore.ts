@@ -11,6 +11,7 @@ export type AuthedRequest = Request & {
 };
 
 const MIN_SECRET_LENGTH = 32;
+const EXAMPLE_VALUE = 'replace-with-a-random-secret-at-least-32-characters';
 // Development-only fallback. Production startup fails without a real JWT_SECRET
 // (see assertJwtConfig), so this value can never sign production tokens.
 const DEV_FALLBACK_SECRET = 'dev-only-insecure-secret-do-not-use-in-production';
@@ -18,6 +19,10 @@ let warnedAboutDevSecret = false;
 
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production' &&
+      (secret === EXAMPLE_VALUE || secret === DEV_FALLBACK_SECRET)) {
+    throw new Error('JWT_SECRET must not use the example or development value in production.');
+  }
   if (secret && secret.length >= MIN_SECRET_LENGTH) return secret;
   if (process.env.NODE_ENV === 'production') {
     throw new Error(
@@ -36,7 +41,7 @@ export function getJwtSecret(): string {
   return DEV_FALLBACK_SECRET;
 }
 
-/** Fail startup clearly in production when JWT_SECRET is missing/short. */
+/** Reject missing, short and known development values before production startup. */
 export function assertJwtConfig(): void {
   getJwtSecret();
 }
