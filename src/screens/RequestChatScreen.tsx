@@ -148,9 +148,11 @@ export function RequestChatScreen({
             title={t('This request ended')}
           >
             <AppText style={chatCardText.text}>
-              {agreedPricePkr === null
-                ? t('You and the worker didn’t agree on a price.')
-                : t('No new time was proposed {missedReplies} times.', { missedReplies })}{' '}
+              {booking.cancelledByAdmin ? null : (
+                <>{agreedPricePkr === null
+                  ? t('You and the worker didn’t agree on a price.')
+                  : t('No new time was proposed {missedReplies} times.', { missedReplies })}{' '}</>
+              )}
               {t('Your search is saved, so you can choose another worker.')}
             </AppText>
             <Button

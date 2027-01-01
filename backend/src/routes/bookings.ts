@@ -15,6 +15,10 @@ import {
   type BookingRow,
 } from '../bookingShared.js';
 
+// Keep the customer list and live assignment snapshots on the same worker projection.
+export const BOOKING_WORKER_FIELDS = `w.name AS worker_name, w.area AS worker_area, w.rating AS worker_rating,
+  w.phone AS worker_phone, w.jobs AS worker_jobs, w.years_experience AS worker_years, w.offer_pkr AS worker_base_offer`;
+
 /**
  * Customer booking actions only. Worker actions live in routes/worker.ts
  * (POST /api/worker/bookings/:id/event) and need a worker token: a customer
@@ -33,8 +37,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   router.get('/', (req: AuthedRequest, res) => {
     const rows = db
       .prepare(
-        `SELECT b.*, w.name AS worker_name, w.area AS worker_area, w.rating AS worker_rating, w.phone AS worker_phone,
-                w.jobs AS worker_jobs, w.years_experience AS worker_years, w.offer_pkr AS worker_base_offer,
+        `SELECT b.*, ${BOOKING_WORKER_FIELDS},
                 (SELECT stars FROM ratings r WHERE r.booking_id = b.id) AS rating_stars
          FROM bookings b
          LEFT JOIN workers w ON w.id = b.worker_id

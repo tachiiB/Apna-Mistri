@@ -186,7 +186,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
           return;
         }
         const id = getLocalBookingId(String(serverEvent.payload?.bookingId ?? ''));
-        if (!id || !read(id)) return;
+        if (!id || read(id)?.status !== 'confirmed') return;
         switch (serverEvent.event) {
           case 'departed':
             workerDeparts(id);
@@ -209,7 +209,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
       applyWorkerLocation: (serverEvent: ServerEvent) => {
         const id = getLocalBookingId(String(serverEvent.payload?.bookingId ?? ''));
         const booking = id ? read(id) : undefined;
-        if (!id || !booking) return;
+        if (!id || booking?.status !== 'confirmed') return;
         const latitude = Number(serverEvent.payload?.latitude);
         const longitude = Number(serverEvent.payload?.longitude);
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;

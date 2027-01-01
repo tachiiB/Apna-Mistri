@@ -1,23 +1,28 @@
-import { createContext, use, useCallback, useEffect, useEffectEvent, useMemo, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { t } from '../i18n';
-import type { Booking } from '../data/bookings';
+import { isClosed, type Booking } from '../data/bookings';
 import { isAdminNotice, type AppNotification } from '../data/notifications';
 import { sampleProfile, type CustomerProfile } from '../data/profile';
 import { ADMIN_SUPPORT_NAME, describeQuery, type SupportQuery } from '../data/support';
-import { getServerBookingId, profileApi, setCustomerCoords } from '../services/customerBackend';
+import {
+  customerDataApi, getLocalBookingId, getServerBookingId, profileApi, registerServerBooking,
+  setCustomerCoords, setServerBookingId, type ServerBookingRow,
+} from '../services/customerBackend';
 import { connectLiveEvents, type ServerEvent } from '../services/liveEvents';
-import { loadCustomerData } from '../services/loadCustomerData';
+import { bookingFromRow, loadCustomerData, scheduledRequestId } from '../services/loadCustomerData';
 import { useRecords } from './hooks';
 import { dedupe, loadNotifications, saveNotifications } from '../services/notificationStore';
 import { isDemoMode } from '../services/demoMode';
 import { useBookingFlow, type NewNotification, type Notify } from './useBookingFlow';
 import { useJobFlow } from './useJobFlow';
+import type { UrgentTalk } from './useNegotiation';
 import { useSupportFlow, type NotifySupport } from './useSupportFlow';
 
 type CustomerState = Omit<ReturnType<typeof useBookingFlow>, 'applyWorkerEvent' | 'applyWorkerMessage'> &
   Omit<ReturnType<typeof useJobFlow>, 'beginJob' | 'applyJobEvent' | 'applyWorkerLocation'> &
   Omit<ReturnType<typeof useSupportFlow>, 'applySupportStatus' | 'applyAdminMessage'> & {
+    watchTalk: (talk: UrgentTalk) => () => void;
     profile: CustomerProfile;
     saveProfile: (profile: CustomerProfile) => void;
     /** Newest first. */
@@ -135,18 +140,59 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const addSupportRecord = supportStore.add;
   const readBookingRecord = store.read;
   const readSupportRecord = supportStore.read;
+  const patchBookingRecord = store.patch;
+  const activeTalk = useRef<UrgentTalk | null>(null);
+  const watchTalk = useCallback((talk: UrgentTalk) => {
+    activeTalk.current = talk;
+    return () => { if (activeTalk.current === talk) activeTalk.current = null; };
+  }, []);
+  // A live update can arrive while startup is still fetching the booking's messages.
+  const duringLoad = useRef<Map<string, ServerBookingRow> | null>(new Map());
+  const applyAdminBooking = useCallback((row: ServerBookingRow, lookup = readBookingRecord) => {
+    const talk = activeTalk.current;
+    if (talk && row.mode === 'urgent' && row.idempotency_key === talk.key &&
+        (row.worker_id !== talk.workerId || row.status === 'ended' || row.status === 'declined')) {
+      // Hand off to the same customer booking screen used after a restart.
+      const id = registerServerBooking(row.id);
+      if (!readBookingRecord(id)) addBookingRecord(bookingFromRow(row, id, talk.messages()));
+      activeTalk.current = null;
+      talk.openBooking(id);
+    }
+    // A scheduled request can also be reassigned before its create response arrives.
+    const id = getLocalBookingId(row.id) ?? scheduledRequestId(row);
+    const current = id ? lookup(id) : undefined;
+    if (!id || !current) {
+      duringLoad.current?.set(row.id, row);
+      return;
+    }
+    if (current.type !== row.mode || isClosed(current) || current.job.stage === 'completed') return;
+    const reassigned = current.worker.id !== (row.worker_id ?? '');
+    if (!reassigned && row.status !== 'ended' && row.status !== 'declined') return;
+    const serverId = getServerBookingId(id);
+    if (serverId === id) setServerBookingId(id, row.id);
+    else if (serverId !== row.id) return;
+    const next = bookingFromRow(row, id, current.messages);
+    patchBookingRecord(id, { ...next, search: { ...current.search, worker: next.worker } });
+  }, [addBookingRecord, patchBookingRecord, readBookingRecord]);
+
   useEffect(() => {
+    let active = true;
     loadCustomerData()
       .then(({ bookings, supportQueries }) => {
+        if (!active) return;
         [...bookings].reverse().forEach((b) => {
           if (!readBookingRecord(b.id)) addBookingRecord(b);
         });
         [...supportQueries].reverse().forEach((q) => {
           if (!readSupportRecord(q.id)) addSupportRecord(q);
         });
+        const pending = duringLoad.current;
+        duringLoad.current = null;
+        pending?.forEach(row => applyAdminBooking(row));
       })
-      .catch(() => {});
-  }, [addBookingRecord, addSupportRecord, readBookingRecord, readSupportRecord]);
+      .catch(() => { if (active) duringLoad.current = null; });
+    return () => { active = false; };
+  }, [addBookingRecord, addSupportRecord, readBookingRecord, readSupportRecord, applyAdminBooking]);
 
   const onAdminNotice = useEffectEvent(({ payload }: ServerEvent) => {
     const { id, title, body } = payload ?? {};
@@ -157,29 +203,65 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     add({ targetId, bookingType: null, icon: 'bell-outline', title, text: body, about: ADMIN_SUPPORT_NAME });
   });
 
+  // Index once per reconnect instead of scanning the entire local list for each row.
+  const reconcileBookings = useEffectEvent((rows: ServerBookingRow[], owner: string, newer: Set<string>) => {
+    const current = new Map(store.records.map(b => [b.id, b]));
+    const lookup = (id: string) => current.get(id);
+    for (const row of rows) {
+      if (row.customer_id === owner && !newer.has(row.id)) applyAdminBooking(row, lookup);
+    }
+  });
+
   // A confirmed job update can reach this socket even if the HTTP reply is lost.
   const { applyWorkerEvent, applyWorkerMessage } = flow;
-  useEffect(
-    () =>
-      connectLiveEvents((event) => {
-        if (event.type === 'notification' && event.actor === 'admin') return onAdminNotice(event);
-        if (event.actor === 'customer') {
-          if (event.type !== 'booking:update') return;
-          if (event.event === 'missed_time' || event.event === 'refuse_time' || event.event === 'propose_time') {
-            applyWorkerEvent(event);
-          } else applyJobEvent(event);
-          return;
+  useEffect(() => {
+    let owner: string | undefined;
+    let syncing: Set<string> | undefined;
+    const stop = connectLiveEvents((event) => {
+      if (event.type === 'connected' && event.role === 'customer' && event.userId) {
+        if (owner === event.userId) {
+          // Reconcile a gap once per reconnect. A newer live row always wins.
+          const newer = new Set<string>();
+          syncing = newer;
+          void customerDataApi.listBookings().then(rows => {
+            if (syncing === newer && owner) reconcileBookings(rows, owner, newer);
+          }).catch(() => {}).finally(() => { if (syncing === newer) syncing = undefined; });
         }
-        if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);
-        else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
-        else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);
-        else if (event.type === 'worker:location') applyWorkerLocation(event);
-        else if (event.type === 'support:accepted' || event.type === 'support:status' || event.type === 'connected') {
-          void applySupportStatus(event);
-        } else if (event.type === 'support:message' && event.actor === 'admin') applyAdminMessage(event);
-      }),
-    [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation, applySupportStatus, applyAdminMessage],
-  );
+        if (owner !== event.userId) syncing = undefined;
+        owner = event.userId;
+      }
+      if (event.type === 'booking:update' && event.actor === 'admin' && event.event === 'admin_update') {
+        const row = event.payload;
+        if (!owner || row?.customer_id !== owner || typeof row.id !== 'string' || !row.id ||
+            (row.mode !== 'urgent' && row.mode !== 'scheduled') ||
+            (row.worker_id !== null && (typeof row.worker_id !== 'string' || !row.worker_id ||
+              typeof row.worker_name !== 'string' || !row.worker_name)) ||
+            !['waiting', 'negotiating', 'timePending', 'confirmed', 'ended', 'declined'].includes(String(row.status))) return;
+        syncing?.add(row.id);
+        applyAdminBooking({ ...row, id: row.id });
+        return;
+      }
+      if (event.type === 'notification' && event.actor === 'admin') return onAdminNotice(event);
+      if (event.actor === 'customer') {
+        if (event.type !== 'booking:update') return;
+        if (event.event === 'missed_time' || event.event === 'refuse_time' || event.event === 'propose_time') {
+          applyWorkerEvent(event);
+        } else applyJobEvent(event);
+        return;
+      }
+      if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);
+      else if (event.type === 'chat:message' && event.actor === 'worker') applyWorkerMessage(event);
+      else if (event.type === 'job:event' && event.actor === 'worker') applyJobEvent(event);
+      else if (event.type === 'worker:location') applyWorkerLocation(event);
+      else if (event.type === 'support:accepted' || event.type === 'support:status' || event.type === 'connected') {
+        void applySupportStatus(event);
+      } else if (event.type === 'support:message' && event.actor === 'admin') applyAdminMessage(event);
+    });
+    return () => { syncing = undefined; stop(); };
+  }, [
+    applyAdminBooking, applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation,
+    applySupportStatus, applyAdminMessage,
+  ]);
 
   // Persist server IDs. Only expose the current screen IDs of records the customer still has.
   const resolveTarget = useMemo(() => {
@@ -220,6 +302,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     <CustomerContext
       value={{
         bookings: store.records,
+        watchTalk,
         ...flow,
         ...job,
         profile,

@@ -432,7 +432,8 @@ export function useBookingFlow(
       /** Sends the message to the worker through the server (kept locally if offline). */
       sendMessage: (id: string, text: string, image?: ChatImage) => {
         // The chat closes with the job.
-        if (read(id)?.job.stage === 'completed') return;
+        const booking = read(id);
+        if (!booking || isClosed(booking) || booking.job.stage === 'completed') return;
         bookingsApi.sendMessage(id, text, image?.dataUrl || image?.uri || '').catch(() => {});
         patch(id, { messages: say(id, 'customer', text, image) });
       },
@@ -442,7 +443,7 @@ export function useBookingFlow(
         const id = getLocalBookingId(String(row.id ?? ''));
         if (!id) return;
         const booking = read(id);
-        if (!booking || row.worker_id !== booking.worker.id || row.mode !== booking.type) return;
+        if (!booking || isClosed(booking) || row.worker_id !== booking.worker.id || row.mode !== booking.type) return;
         if (serverEvent.actor === 'customer') {
           if (serverEvent.event === 'missed_time') missedTime(booking, Number(row.missed_replies));
           else if (serverEvent.event === 'refuse_time' || serverEvent.event === 'propose_time') applyTimeReply(id, row);
@@ -530,8 +531,8 @@ export function useBookingFlow(
       applyWorkerMessage: (serverEvent: ServerEvent) => {
         const row = serverEvent.payload ?? {};
         const id = getLocalBookingId(String(row.booking_id ?? ''));
-        if (!id || !read(id)) return;
-        const booking = read(id)!;
+        const booking = id ? read(id) : undefined;
+        if (!id || !booking || isClosed(booking)) return;
         const text = String(row.text ?? '');
         const photoUrl = String(row.photo_url ?? '');
         patch(id, {

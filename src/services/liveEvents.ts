@@ -4,6 +4,8 @@ import { isDemoMode } from './demoMode';
 
 export type ServerEvent = {
   type: string;
+  userId?: string;
+  role?: string;
   actor?: 'customer' | 'worker' | 'admin';
   event?: string;
   payload?: Record<string, unknown>;

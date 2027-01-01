@@ -14,7 +14,16 @@ import { createMessage } from './messages';
 /** Demo mode only (EXPO_PUBLIC_DEMO_MODE=1): the worker agrees after this long. */
 const DEMO_REPLY_MS = 2500;
 
+// An urgent talk has a real booking before confirmation, but no entry in the local list yet.
+export type UrgentTalk = {
+  key: string;
+  workerId: string;
+  messages: () => ChatMessage[];
+  openBooking: (id: string) => void;
+};
+
 export type NegotiationContext = {
+  watchTalk?: (talk: UrgentTalk) => () => void;
   category: Category;
   location: string;
   slot: TimeSlot;
@@ -35,6 +44,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
   // One idempotency key per negotiation talk, not per worker forever.
   const [talkIdValue] = useState(() => `urgent-${worker.id}-${Date.now()}`);
   const talkId = useRef(talkIdValue);
+  const [movedTo, setMovedTo] = useState<string | null>(null);
   const [counterPkr, setCounterPkr] = useState<number | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [workerOfferPkr, setWorkerOfferPkr] = useState(worker.offerPkr);
@@ -92,9 +102,19 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
     }
   }, [receiveChat]);
 
+  const { watchTalk } = context;
   useEffect(() => {
     active.current = true;
+    const unwatch = watchTalk?.({
+      key: 'customer-' + talkId.current, workerId: worker.id, messages: () => latest.current,
+      openBooking: id => {
+        active.current = false;
+        if (timer.current) clearTimeout(timer.current);
+        setMovedTo(id);
+      },
+    });
     const stop = connectLiveEvents((event) => {
+      if (!active.current) return;
       if (event.type === 'connected') {
         syncChat();
         return;
@@ -130,9 +150,10 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
     return () => {
       active.current = false;
       stop();
+      unwatch?.();
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [add, receiveChat, syncChat]);
+  }, [add, receiveChat, syncChat, watchTalk, worker.id]);
 
   const ensureServerBooking = (): Promise<string> => {
     if (serverBookingId.current) return Promise.resolve(serverBookingId.current);
@@ -156,7 +177,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
   };
 
   return {
-    messages, notice,
+    messages, notice, movedTo,
     // Confirmation can take longer than a message round trip.
     getMessages: () => latest.current,
     /** The customer's counteroffer, or null while they have not made one. */
@@ -214,6 +235,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
       // Keep rapid sends in order. Never retry a message POST with an unknown outcome.
       sending.current = sending.current.then(async () => {
         const id = await ensureServerBooking();
+        if (!active.current) return;
         sendingPhoto.current = image;
         const saved = await bookingsApi.sendMessage(id, text, image?.dataUrl || image?.uri || '');
         receiveChat([saved]);
@@ -239,7 +261,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
       }
       const sendOffer = (attempt: number) => {
         ensureServerBooking()
-          .then(id => bookingsApi.counter(id, amountPkr))
+          .then(id => active.current ? bookingsApi.counter(id, amountPkr) : undefined)
           .catch(() => {
             if (!active.current || submitting.current) return;
             if (attempt < 5) {

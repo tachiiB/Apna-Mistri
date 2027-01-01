@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { WsHub } from '../ws.js';
-import { isValidPhoto } from './bookings.js';
+import { BOOKING_WORKER_FIELDS, isValidPhoto } from './bookings.js';
 
 /**
  * Admin API on the unified backend (same DB customer/worker apps use).
@@ -167,7 +167,7 @@ const mapBooking = (r: any) => ({
   estimateMin: r.fair_estimate_pkr, estimateMax: r.agreed_price_pkr, agreedPricePkr: r.agreed_price_pkr,
   slotDay: r.slot_day, slotFrom: r.slot_from, slotTo: r.slot_to, createdAt: r.created_at,
 });
-const BOOKING_SELECT = `SELECT b.*, c.full_name AS customer_name, w.name AS worker_name FROM bookings b
+const BOOKING_SELECT = `SELECT b.*, c.full_name AS customer_name, ${BOOKING_WORKER_FIELDS} FROM bookings b
   JOIN customers c ON c.id = b.customer_id LEFT JOIN workers w ON w.id = b.worker_id`;
 
 export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
@@ -357,7 +357,17 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
           const w = db.prepare('SELECT * FROM workers WHERE id = ?').get(String(b.workerId)) as any;
           if (!w || w.verification_status !== 'approved' || w.account_status !== 'active') { db.exec('ROLLBACK'); return err(res, 400, 'Assigned worker must be approved and active.'); }
         }
-        db.prepare('UPDATE bookings SET worker_id = ? WHERE id = ?').run(b.workerId || null, r.id);
+        // A replacement cannot inherit the old worker's GPS or outstanding offer.
+        db.prepare(`UPDATE bookings SET worker_id = ?, worker_latitude = NULL, worker_longitude = NULL
+                    WHERE id = ?`).run(b.workerId || null, r.id);
+        if (r.status === 'negotiating' && r.last_offer_from === 'worker') {
+          db.prepare('UPDATE bookings SET worker_offer_pkr = NULL, last_offer_from = NULL WHERE id = ?').run(r.id);
+        }
+        // Keep an active customer countdown, customer proposal and any agreed price intact.
+        if (r.status === 'timePending' && r.proposed_by === 'worker' && r.deadline_at == null) {
+          db.prepare(`UPDATE bookings SET proposed_by = NULL, proposed_day = NULL, proposed_from = NULL,
+                      proposed_to = NULL WHERE id = ?`).run(r.id);
+        }
       }
       if (b.status && b.status !== current) {
         if (b.status === 'cancelled') {
@@ -376,6 +386,10 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already */ } throw e; }
     const updated = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(r.id) as any;
     hub.pushToBookingParties(updated, { type: 'booking:update', payload: updated, actor: 'admin', event: 'admin_update' });
+    if (r.worker_id && r.worker_id !== updated.worker_id) {
+      // Trigger the previous worker's existing refresh without sharing the new assignment.
+      hub.pushToWorker(r.worker_id, { type: 'booking:update', actor: 'admin', event: 'admin_update', payload: { id: r.id } });
+    }
     res.json({ data: mapBooking(updated) });
   });
 

@@ -20,12 +20,13 @@ export default function NegotiationRoute() {
 
 function Negotiation({ worker, category }: { worker: Worker; category: Category }) {
   const { search, removeOffer } = useSearch();
-  const { addBooking } = useCustomer();
+  const { addBooking, watchTalk } = useCustomer();
   const { location, urgentWindow: slot, description } = search;
   const {
-    messages, notice, counterPkr, agreed, workerOfferPkr, getServerBookingId, getMessages,
+    messages, notice, movedTo, counterPkr, agreed, workerOfferPkr, getServerBookingId, getMessages,
     send, offer, confirmOnServer, endOnServer,
-  } = useNegotiation(worker, { category, location, slot, description });
+  } = useNegotiation(worker, { category, location, slot, description, watchTalk });
+  if (movedTo) return <Redirect href={`/booking/${movedTo}`} />;
 
   const confirm = async (amountPkr: number) => {
     if (!(await confirmOnServer(amountPkr))) return;

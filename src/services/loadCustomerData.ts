@@ -39,8 +39,12 @@ export function toMessage(row: Record<string, unknown>, from: ChatMessage['from'
   };
 }
 
-async function toBooking(row: ServerBookingRow): Promise<Booking> {
-  const localId = registerServerBooking(row.id);
+export function scheduledRequestId(row: ServerBookingRow) {
+  return row.mode === 'scheduled' ? /^customer-(booking-\d+-\d+)$/.exec(str(row.idempotency_key))?.[1] : undefined;
+}
+
+/** One mapping for startup and admin snapshots. Updating a booking never reloads its chat. */
+export function bookingFromRow(row: ServerBookingRow, localId: string, messages: ChatMessage[]): Booking {
   const requested = { day: str(row.slot_day), from: str(row.slot_from), to: str(row.slot_to) };
   const pending = row.mode === 'scheduled' && row.status === 'timePending';
   const proposed = pending && row.proposed_day && row.proposed_from && row.proposed_to
@@ -75,14 +79,10 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
     phone: str(row.worker_phone) || undefined,
   };
   const status = str(row.status, 'waiting') as BookingStatus;
-  const messages = (await customerDataApi.listBookingMessages(row.id)).map((m) =>
-    toMessage(m, m.sender === 'worker' ? 'worker' : 'customer'),
-  );
   return {
     id: localId,
-    originalRequestId: row.mode === 'scheduled'
-      ? /^customer-(booking-\d+-\d+)$/.exec(str(row.idempotency_key))?.[1]
-      : undefined,
+    originalRequestId: scheduledRequestId(row),
+    cancelledByAdmin: status === 'ended' && !!row.cancellation_reason,
     type: row.mode === 'urgent' ? 'urgent' : 'scheduled',
     status,
     worker,
@@ -133,7 +133,13 @@ export async function loadCustomerData(): Promise<{ bookings: Booking[]; support
     customerDataApi.listBookings(),
     customerDataApi.listSupport(),
   ]);
-  const bookings = await Promise.all(bookingRows.map(toBooking));
+  const bookings = await Promise.all(bookingRows.map(async row => {
+    const localId = registerServerBooking(row.id);
+    const messages = (await customerDataApi.listBookingMessages(row.id)).map(m =>
+      toMessage(m, m.sender === 'worker' ? 'worker' : 'customer'),
+    );
+    return bookingFromRow(row, localId, messages);
+  }));
   const supportQueries = await Promise.all(
     supportRows.map(async (row): Promise<SupportQuery> => {
       const localId = `query-server-${row.id}`;
