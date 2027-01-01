@@ -7,7 +7,7 @@ import type { Payment } from '../data/earnings';
 import { sampleSession, type ChatImage, type JobSession, type JobStage } from '../data/job';
 import { formatClock, formatWeekday } from '../utils/format';
 import { isDemoMode } from '../services/apiConfig';
-import { workerApi } from '../services/workerApi';
+import { mapJobSession, workerApi } from '../services/workerApi';
 import { useRecords, useTimers } from './hooks';
 import { createMessage } from './messages';
 import type { NewNotification } from './useRequestFlow';
@@ -88,12 +88,14 @@ export function useJobFlow(
       const session = read(id);
       if (session?.stage !== from || session.startRequested || pending.current.has(id)) return false;
       const startRequested = event === 'request_start';
+      let confirmed: JobSession | undefined;
       if (!demo) {
         pending.current.add(id);
         try {
           const row = await workerApi.event(id, event) as Record<string, unknown>;
           if (row?.id !== id || row.status !== 'confirmed' || row.job_stage !== stage ||
               row.start_requested !== Number(startRequested)) return false;
+          confirmed = mapJobSession(row);
         } catch {
           return false;
         } finally {
@@ -106,11 +108,11 @@ export function useJobFlow(
       if (current?.stage !== from || current.startRequested) return false;
       const changes: Partial<JobSession> = { stage, startRequested };
       if (event === 'departed') {
-        changes.departedAt = Date.now();
+        changes.departedAt = confirmed?.departedAt ?? Date.now();
         changes.sent = [...current.sent, departureMessage()];
       } else if (event === 'request_completion') {
         const now = Date.now();
-        changes.elapsed = current.elapsed + Math.floor((now - (current.runningSince ?? now)) / 1000);
+        changes.elapsed = confirmed?.elapsed ?? current.elapsed + Math.floor((now - (current.runningSince ?? now)) / 1000);
         changes.runningSince = null;
       }
       patch(id, changes);

@@ -150,7 +150,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     () =>
       connectLiveEvents((event) => {
         if (event.actor === 'customer') {
-          if (event.type === 'booking:update') applyJobEvent(event);
+          if (event.type !== 'booking:update') return;
+          if (event.event === 'missed_time' || event.event === 'refuse_time' || event.event === 'propose_time') {
+            applyWorkerEvent(event);
+          } else applyJobEvent(event);
           return;
         }
         if (event.type === 'booking:update' && event.actor === 'worker') applyWorkerEvent(event);

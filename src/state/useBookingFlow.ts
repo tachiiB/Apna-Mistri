@@ -172,44 +172,63 @@ export function useBookingFlow(
       });
     };
 
-    /** Gives the customer a fresh countdown to propose a time. */
-    const waitForNewTime = (id: string, refused: TimeSlot, attempt: number) => {
-      // BACKEND(time-limit): the server should own this deadline; the phone only shows it.
-      const hold: TimeHold = {
-        status: 'waiting',
-        refused,
-        attempt,
-        deadline: Date.now() + NEW_TIME_LIMIT_MS,
-      };
-      patch(id, { hold });
+    const missedTime = (booking: Booking, missedReplies: number) => {
+      if (booking.status !== 'timePending' || !booking.hold || !Number.isInteger(missedReplies) ||
+          missedReplies <= booking.missedReplies) return;
+      const { id } = booking;
+      const { refused, attempt } = booking.hold;
+      const name = firstName(booking.worker);
+      if (missedReplies >= MAX_MISSED_REPLIES) {
+        patch(id, { status: 'ended', hold: null, missedReplies });
+        notify(booking, {
+          icon: 'close-circle',
+          title: t('Your request ended'),
+          text: t('No new time was proposed. You can choose another worker.'),
+        });
+        return;
+      }
+      patch(id, { hold: { status: 'expired', refused, attempt }, missedReplies });
+      notify(booking, {
+        icon: 'clock-outline',
+        title: t('You didn’t propose a new time'),
+        text:
+          missedReplies === MAX_MISSED_REPLIES - 1
+            ? t('{name} can ask once more. The next miss ends this request.', { name })
+            : t('{name} can ask you again.', { name }),
+      });
+      if (isDemoMode() && !isLiveBooking(id)) later(() => workerSendsTime(id, refused), DEMO_TIME_REPLY_MS);
+    };
 
+    const waitForNewTime = (id: string, refused: TimeSlot, attempt: number, deadline = Date.now() + NEW_TIME_LIMIT_MS) => {
+      const hold: TimeHold = { status: 'waiting', refused, attempt, deadline };
+      patch(id, { hold });
+      // Live expiry is persisted and broadcast by the server even with both phones closed.
+      if (isLiveBooking(id) || !isDemoMode()) return;
       later(() => {
         const booking = read(id);
-        if (booking?.hold !== hold) return;
-        const missedReplies = booking.missedReplies + 1;
-        const name = firstName(booking.worker);
-        if (missedReplies >= MAX_MISSED_REPLIES) {
-          patch(id, { status: 'ended', hold: null, missedReplies });
-          if (isLiveBooking(id)) bookingsApi.reportMissedTime(id).catch(() => {});
-          notify(booking, {
-            icon: 'close-circle',
-            title: t('Your request ended'),
-            text: t('No new time was proposed. You can choose another worker.'),
-          });
-          return;
-        }
-        patch(id, { hold: { status: 'expired', refused, attempt }, missedReplies });
-        notify(booking, {
-          icon: 'clock-outline',
-          title: t('You didn’t propose a new time'),
-          text:
-            missedReplies === MAX_MISSED_REPLIES - 1
-              ? t('{name} can ask once more. The next miss ends this request.', { name })
-              : t('{name} can ask you again.', { name }),
-        });
-        if (isLiveBooking(id)) bookingsApi.reportMissedTime(id).catch(() => {});
-        else if (isDemoMode()) later(() => workerSendsTime(id, refused), DEMO_TIME_REPLY_MS);
+        if (booking?.hold === hold) missedTime(booking, booking.missedReplies + 1);
       }, NEW_TIME_LIMIT_MS);
+    };
+
+    const notYet = (booking: Booking, count: number, deadline?: number) => {
+      if (!booking.proposal) return;
+      patch(booking.id, {
+        proposal: null, notYetCount: count,
+        messages: say(booking.id, 'customer', t('Not yet, that time doesn’t work for me.')),
+      });
+      waitForNewTime(booking.id, booking.proposal, 1, deadline);
+    };
+
+    const proposedTime = (booking: Booking, slot: TimeSlot) => {
+      if (booking.hold?.status !== 'waiting') return;
+      const { id } = booking;
+      const { refused, attempt } = booking.hold;
+      const hold: TimeHold = { status: 'proposed', refused, attempt };
+      patch(id, {
+        slot, hold,
+        messages: say(id, 'customer', t('Could you do {slot} instead?', { slot: formatSlot(slot) })),
+      });
+      if (isDemoMode() && !isLiveBooking(id)) later(() => workerAnswersTime(id, hold), DEMO_TIME_REPLY_MS);
     };
 
     const workerAnswersTime = (id: string, hold: TimeHold) => {
@@ -237,6 +256,21 @@ export function useBookingFlow(
       });
       notify(booking, { icon: 'check-decagram', title: t('Booking confirmed'), text: when });
       onConfirmed(id);
+    };
+
+    // Either transport can acknowledge a refusal or proposal first.
+    const applyTimeReply = (id: string, row: Record<string, unknown>) => {
+      const booking = read(id);
+      if (booking?.status !== 'timePending' || row.status !== 'timePending' ||
+          row.mode !== 'scheduled' || row.worker_id !== booking.worker.id || getLocalBookingId(String(row.id)) !== id) return;
+      const { proposed_day: day, proposed_from: from, proposed_to: to } = row;
+      if (typeof day !== 'string' || typeof from !== 'string' || typeof to !== 'string') return;
+      if (row.proposed_by === 'customer' && row.deadline_at == null) {
+        proposedTime(booking, { day, from, to });
+      } else if (row.proposed_by === 'worker' && typeof row.deadline_at === 'number' &&
+                 booking.proposal?.day === day && booking.proposal.from === from && booking.proposal.to === to) {
+        notYet(booking, Number(row.not_yet_count), row.deadline_at);
+      }
     };
 
     return {
@@ -371,33 +405,29 @@ export function useBookingFlow(
         onConfirmed(id);
       },
       /** "Not yet": the customer has to propose another time before the countdown ends. */
-      refuseTime: (id: string) => {
+      refuseTime: async (id: string) => {
         const booking = read(id);
         if (booking?.status !== 'timePending' || !booking.proposal || accepting.has(id)) return;
-        patch(id, {
-          proposal: null,
-          notYetCount: booking.notYetCount + 1,
-          messages: say(id, 'customer', t('Not yet, that time doesn’t work for me.')),
-        });
-        if (isLiveBooking(id)) bookingsApi.refuseTime(id).catch(() => {});
-        waitForNewTime(id, booking.proposal, 1);
+        if (!isLiveBooking(id)) {
+          if (isDemoMode()) notYet(booking, booking.notYetCount + 1);
+          return;
+        }
+        accepting.add(id);
+        const row = await bookingsApi.refuseTime(id).catch(() => null);
+        accepting.delete(id);
+        if (row && read(id)?.proposal === booking.proposal) applyTimeReply(id, row);
       },
-      proposeTime: (id: string, slot: TimeSlot) => {
+      proposeTime: async (id: string, slot: TimeSlot) => {
         const booking = read(id);
-        if (booking?.hold?.status !== 'waiting') return;
-        const { refused, attempt } = booking.hold;
-        const hold: TimeHold = { status: 'proposed', refused, attempt };
-        patch(id, {
-          slot,
-          hold,
-          messages: say(
-            id,
-            'customer',
-            t('Could you do {slot} instead?', { slot: formatSlot(slot) }),
-          ),
-        });
-        if (isLiveBooking(id)) bookingsApi.proposeTime(id, slot).catch(() => {});
-        else if (isDemoMode()) later(() => workerAnswersTime(id, hold), DEMO_TIME_REPLY_MS);
+        if (booking?.hold?.status !== 'waiting' || accepting.has(id)) return;
+        if (!isLiveBooking(id)) {
+          if (isDemoMode()) proposedTime(booking, slot);
+          return;
+        }
+        accepting.add(id);
+        const row = await bookingsApi.proposeTime(id, slot, booking.hold.deadline).catch(() => null);
+        accepting.delete(id);
+        if (row && read(id)?.hold === booking.hold) applyTimeReply(id, row);
       },
       /** Sends the message to the worker through the server (kept locally if offline). */
       sendMessage: (id: string, text: string, image?: ChatImage) => {
@@ -406,13 +436,18 @@ export function useBookingFlow(
         bookingsApi.sendMessage(id, text, image?.dataUrl || image?.uri || '').catch(() => {});
         patch(id, { messages: say(id, 'customer', text, image) });
       },
-      /** A real worker action from the server, applied with the same rules/messages as the demo. */
+      /** A worker update or the server acknowledgement of a customer time action. */
       applyWorkerEvent: (serverEvent: ServerEvent) => {
         const row = serverEvent.payload ?? {};
         const id = getLocalBookingId(String(row.id ?? ''));
         if (!id) return;
         const booking = read(id);
         if (!booking || row.worker_id !== booking.worker.id || row.mode !== booking.type) return;
+        if (serverEvent.actor === 'customer') {
+          if (serverEvent.event === 'missed_time') missedTime(booking, Number(row.missed_replies));
+          else if (serverEvent.event === 'refuse_time' || serverEvent.event === 'propose_time') applyTimeReply(id, row);
+          return;
+        }
         const name = firstName(booking.worker);
         const slotOf = (day: unknown, from: unknown, to: unknown): TimeSlot | null =>
           day && from && to ? { day: String(day), from: String(from), to: String(to) } : null;
@@ -462,14 +497,14 @@ export function useBookingFlow(
             return;
           }
           case 'refuse_time': {
-            if (booking.hold?.status !== 'proposed') return;
+            if (booking.hold?.status !== 'proposed' || typeof row.deadline_at !== 'number') return;
             patch(id, { messages: say(id, 'worker', t('I’m not free then. Please suggest another time.')) });
             notify(booking, {
               icon: 'calendar-clock',
               title: t('{name} isn’t free at that time', { name }),
               text: t('Propose another time before the countdown ends.'),
             });
-            waitForNewTime(id, booking.slot, booking.hold.attempt + 1);
+            waitForNewTime(id, booking.slot, booking.hold.attempt + 1, row.deadline_at);
             return;
           }
           case 'accept_time': {

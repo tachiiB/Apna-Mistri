@@ -7,7 +7,7 @@ import { createDb } from './db.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createWorkersRouter } from './routes/workers.js';
 import { createMapsRouter } from './routes/maps.js';
-import { createBookingsRouter } from './routes/bookings.js';
+import { createBookingsRouter, expireTimeHolds } from './routes/bookings.js';
 import { createSupportRouter } from './routes/support.js';
 import { createWorkerRouter } from './routes/worker.js';
 import { createPushRouter } from './routes/push.js';
@@ -43,6 +43,21 @@ export function buildServer(dbPath?: string, callRingMs?: number) {
   const wss = new WebSocketServer({ noServer: true });
   const calls = callSockets(db, callRingMs);
   const hub = new WsHub();
+  // A single indexed check also covers deadlines while both phones are closed.
+  server.once('listening', () => {
+    const expire = () => {
+      if (db.isOpen === false) return;
+      try {
+        expireTimeHolds(db, hub);
+      } catch (error) {
+        // The next pass retries any rows still due, e.g. after a busy database.
+        console.error('Scheduled deadline check failed', error);
+      }
+    };
+    expire();
+    const timer = setInterval(expire, 1000);
+    server.once('close', () => clearInterval(timer));
+  });
   hub.attach(wss);
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;

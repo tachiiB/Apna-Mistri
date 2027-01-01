@@ -1,9 +1,8 @@
 import type { Booking } from '../data/bookings';
 import type { Earnings } from '../data/earnings';
 import type { ChatMessage, JobSession, JobStage } from '../data/job';
-import { sampleSession } from '../data/job';
 import type { WorkerProfile } from '../data/profile';
-import type { BookingRequest, RequestSession, RequestStatus } from '../data/requests';
+import type { BookingRequest, RequestSession, RequestStatus, TimeHold } from '../data/requests';
 import {
   sampleAvailability,
   WEEKDAYS,
@@ -204,20 +203,24 @@ export function mapRequestSession(row: Row, request: BookingRequest): RequestSes
   // A proposed slot the customer sent back is the session slot awaiting the
   // worker; a slot the worker sent is the proposal awaiting the customer.
   const proposedBy = str(row, 'proposed_by', 'proposedBy');
-  const hold =
-    status === 'priceAgreed' && proposed && proposedBy === 'customer'
-      ? { status: 'proposed' as const, refused: request.slot ?? proposed }
-      : status === 'priceAgreed' && deadline && deadline > Date.now()
-        ? { status: 'waiting' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' }, deadline }
-        : status === 'priceAgreed' && deadline
-          ? { status: 'expired' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' } }
-          : null;
+  const attempt = num(row, 'time_attempt') ?? 0;
+  let hold: TimeHold | null = null;
+  if (status === 'priceAgreed' && request.slot) {
+    const refused = proposed ?? request.slot;
+    if (deadline) {
+      hold = deadline > Date.now() ? { status: 'waiting', refused, deadline } : { status: 'expired', refused };
+    } else if (proposedBy === 'customer' && proposed) {
+      hold = { status: 'proposed', refused: request.slot };
+    } else if (!proposedBy && attempt > 0) {
+      hold = { status: 'expired', refused };
+    }
+  }
   return {
     status,
     offer,
     agreedPricePkr: num(row, 'agreed_price_pkr', 'agreedPricePkr', 'agreedPrice') ?? null,
-    slot: hold?.status === 'proposed' ? proposed : request.slot,
-    proposal: status === 'priceAgreed' && proposed && proposedBy !== 'customer' && !hold ? proposed : null,
+    slot: hold && proposed && (proposedBy === 'customer' || attempt > 1) ? proposed : request.slot,
+    proposal: status === 'priceAgreed' && proposed && proposedBy === 'worker' && !hold ? proposed : null,
     hold,
     notYetCount,
     missedReplies,
@@ -264,21 +267,23 @@ const JOB_STAGES: JobStage[] = [
 export function mapJobSession(row: Row): JobSession {
   const raw = str(row, 'job_stage', 'jobStage', 'stage') ?? 'confirmed';
   const stage = (JOB_STAGES.includes(raw as JobStage) ? raw : 'confirmed') as JobStage;
-  const base = sampleSession(stage);
   const departedAt = num(row, 'departed_at', 'departedAt');
   const startedAtMs = num(row, 'started_at_ms', 'startedAtMs', 'job_started_at');
   const completedAtMs = num(row, 'completed_at_ms', 'completedAtMs', 'job_completed_at');
+  const finishedAtMs = num(row, 'finished_at_ms', 'finishedAtMs') ??
+    (stage === 'completed' ? completedAtMs : undefined);
+  const elapsed = startedAtMs && finishedAtMs
+    ? Math.max(0, Math.floor((finishedAtMs - startedAtMs) / 1000))
+    : 0;
   return {
-    ...base,
     stage,
     startRequested: bool(row, 'start_requested', 'startRequested') ?? false,
-    departedAt: departedAt ?? (stage === 'departed' ? Date.now() : null),
-    startedAt: startedAtMs ? formatClock(startedAtMs) : base.startedAt,
-    startedDay: startedAtMs ? formatWeekday(startedAtMs) : base.startedDay,
-    elapsed: num(row, 'elapsed_seconds', 'elapsedSeconds', 'elapsed') ?? base.elapsed,
-    runningSince:
-      stage === 'inProgress' ? (startedAtMs ?? Date.now()) : null,
-    completedAt: completedAtMs ? formatClock(completedAtMs) : base.completedAt,
+    departedAt: departedAt ?? null,
+    startedAt: startedAtMs ? formatClock(startedAtMs) : '',
+    startedDay: startedAtMs ? formatWeekday(startedAtMs) : '',
+    elapsed,
+    runningSince: stage === 'inProgress' && startedAtMs ? startedAtMs : null,
+    completedAt: completedAtMs ? formatClock(completedAtMs) : '',
     sent: [],
   };
 }

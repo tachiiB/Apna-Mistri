@@ -122,9 +122,9 @@ export function applyWorkerEvent(
     declined: st !== 'confirmed',
     counter_offer: st === 'waiting' || st === 'negotiating',
     price_agreed: st === 'waiting' || st === 'negotiating',
-    send_time: st === 'timePending' && bk.agreed_price_pkr != null,
-    accept_time: st === 'timePending' && bk.proposed_by === 'customer' && bk.agreed_price_pkr != null,
-    refuse_time: st === 'timePending' && bk.proposed_by === 'customer',
+    send_time: st === 'timePending' && bk.agreed_price_pkr != null && bk.deadline_at == null && bk.proposed_by !== 'customer',
+    accept_time: st === 'timePending' && bk.deadline_at == null && bk.proposed_by === 'customer' && bk.agreed_price_pkr != null,
+    refuse_time: st === 'timePending' && bk.deadline_at == null && bk.proposed_by === 'customer',
     departed: st === 'confirmed' && stage === 'confirmed',
     arrived: st === 'confirmed' && stage === 'departed',
     request_start: st === 'confirmed' && stage === 'arrived',
@@ -211,7 +211,7 @@ export function applyWorkerEvent(
     }
   } else if (event === 'send_time') {
     db.prepare(
-      `UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'worker', deadline_at = NULL WHERE id = ?`,
+      `UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'worker', deadline_at = NULL, time_attempt = 0 WHERE id = ?`,
     ).run(day!, from!, to!, id);
   } else if (event === 'accept_time') {
     db.prepare(
@@ -222,7 +222,7 @@ export function applyWorkerEvent(
        WHERE id = ?`,
     ).run(id);
   } else if (event === 'refuse_time') {
-    db.prepare(`UPDATE bookings SET status = 'timePending', deadline_at = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE bookings SET status = 'timePending', time_attempt = MAX(1, time_attempt) + 1, deadline_at = ? WHERE id = ?`).run(
       Date.now() + NEW_TIME_LIMIT_MS,
       id,
     );
@@ -238,16 +238,19 @@ export function applyWorkerEvent(
       request_start: 'arrived',
       request_completion: 'completionRequested',
     };
+    const now = Date.now();
     db.prepare(
       `UPDATE bookings SET job_stage = ?, start_requested = ?,
+           finished_at_ms = CASE WHEN ? = 'request_completion' THEN ? ELSE finished_at_ms END,
            departed_at = CASE WHEN ? = 'departed' THEN ? ELSE departed_at END
        WHERE id = ?`,
-    ).run(stageMap[event], event === 'request_start' ? 1 : 0, event, Date.now(), id);
+    ).run(stageMap[event], event === 'request_start' ? 1 : 0, event, now, event, now, id);
     const updated = getBooking(db, id)!;
     pushBooking(hub, updated, event, 'worker', 'job:event', {
       bookingId: id,
       event,
       stage: stageMap[event],
+      finishedAt: updated.finished_at_ms,
     });
     pushBooking(hub, updated, event, 'worker');
     return { status: 200, body: updated };

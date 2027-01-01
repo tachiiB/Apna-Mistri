@@ -112,6 +112,7 @@ function initSchema(db: DatabaseSync) {
       proposed_to TEXT,
       missed_replies INTEGER NOT NULL DEFAULT 0,
       deadline_at INTEGER,
+      time_attempt INTEGER NOT NULL DEFAULT 0,
       start_requested INTEGER NOT NULL DEFAULT 0,
       not_yet_count INTEGER NOT NULL DEFAULT 0,
       worker_latitude REAL,
@@ -122,6 +123,7 @@ function initSchema(db: DatabaseSync) {
       proposed_by TEXT,
       departed_at INTEGER,
       started_at_ms INTEGER,
+      finished_at_ms INTEGER,
       completed_at_ms INTEGER,
       completed_at TEXT,
       earnings_credited INTEGER NOT NULL DEFAULT 0,
@@ -308,7 +310,9 @@ function migrate(db: DatabaseSync) {
   addColumnIfMissing(db, 'bookings', 'last_offer_from', 'TEXT');
   addColumnIfMissing(db, 'bookings', 'proposed_by', 'TEXT');
   addColumnIfMissing(db, 'bookings', 'departed_at', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'time_attempt', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'bookings', 'started_at_ms', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'finished_at_ms', 'INTEGER');
   addColumnIfMissing(db, 'bookings', 'completed_at_ms', 'INTEGER');
   // Jobs completed before earnings existed count once, from their completion.
   db.exec(`UPDATE bookings SET earnings_credited = 1, completed_at = COALESCE(completed_at, created_at)
@@ -331,6 +335,9 @@ function migrate(db: DatabaseSync) {
       db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;');
     }
   }
+
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_booking_deadline ON bookings(deadline_at)
+           WHERE status = 'timePending' AND mode = 'scheduled' AND deadline_at IS NOT NULL`);
 
   // Admin phase: account/verification split, support conversation state, audit.
   addColumnIfMissing(db, 'customers', 'status', "TEXT NOT NULL DEFAULT 'active'");

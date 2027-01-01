@@ -268,8 +268,13 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: slotError });
       return;
     }
-    // Deadline is for the worker to answer; the customer's own 2-minute
-    // countdown starts on refuse-time, not here.
+    // A response from a previous countdown cannot consume a newer one.
+    if ((req.body.deadline !== undefined && req.body.deadline !== bk.deadline_at) ||
+        (typeof bk.deadline_at === 'number' && bk.deadline_at <= Date.now()) ||
+        (bk.proposed_by == null && Number(bk.time_attempt) > 0)) {
+      res.status(409).json({ error: 'This time window is no longer active.' });
+      return;
+    }
     db.prepare(
       `UPDATE bookings SET proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'customer', status = 'timePending', deadline_at = NULL WHERE id = ?`,
     ).run(day, from, to, String(req.params.id));
@@ -295,7 +300,12 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(409).json({ error: 'The deadline has not run out yet.', deadline_at: deadline });
       return;
     }
-    res.json(reportMissed(db, hub, bk));
+    const updated = reportMissed(db, hub, bk.id, deadline);
+    if (!updated) {
+      res.status(409).json({ error: 'No running deadline on this booking.' });
+      return;
+    }
+    res.json(updated);
   });
 
   // Customer answers "Not yet" to the worker's time: 2-minute countdown to propose another
@@ -305,11 +315,11 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(409).json({ error: 'No worker time to refuse.' });
       return;
     }
-    if (false) {
-      res.status(404).json({ error: 'Booking not found' });
+    if (bkR.deadline_at != null) {
+      res.json(bkR);
       return;
     }
-    db.prepare(`UPDATE bookings SET not_yet_count = not_yet_count + 1, deadline_at = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE bookings SET not_yet_count = not_yet_count + 1, time_attempt = 1, deadline_at = ? WHERE id = ?`).run(
       Date.now() + NEW_TIME_LIMIT_MS,
       String(req.params.id),
     );
@@ -539,18 +549,25 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   return router;
 }
 
-function reportMissed(db: DatabaseSync, hub: WsHub, bk: BookingRow): BookingRow {
-  const nextMissed = Number(bk.missed_replies || 0) + 1;
-  const nextStatus = nextMissed >= MAX_MISSED_REPLIES ? 'ended' : 'timePending';
-  db.prepare(`UPDATE bookings SET missed_replies = ?, status = ?, deadline_at = ? WHERE id = ?`).run(
-    nextMissed,
-    nextStatus,
-    nextStatus === 'ended' ? null : Date.now() + NEW_TIME_LIMIT_MS,
-    bk.id,
-  );
-  const updated = getBooking(db, bk.id)!;
-  pushBooking(hub, updated, 'missed_time', 'customer');
+// Consume one specific countdown once, even if a phone also reports the miss.
+// The worker may ask again. Only a new refusal opens another countdown.
+function reportMissed(db: DatabaseSync, hub: WsHub, id: string, deadline: number) {
+  const updated = db.prepare(
+    `UPDATE bookings SET missed_replies = missed_replies + 1,
+       status = CASE WHEN missed_replies + 1 >= ? THEN 'ended' ELSE 'timePending' END,
+       proposed_by = NULL, deadline_at = NULL, time_attempt = MAX(1, time_attempt)
+     WHERE id = ? AND status = 'timePending' AND deadline_at = ? RETURNING *`,
+  ).get(MAX_MISSED_REPLIES, id, deadline) as BookingRow | undefined;
+  if (updated) pushBooking(hub, updated, 'missed_time', 'customer');
   return updated;
+}
+
+export function expireTimeHolds(db: DatabaseSync, hub: WsHub) {
+  const due = db.prepare(
+    `SELECT id, deadline_at FROM bookings WHERE status = 'timePending' AND mode = 'scheduled'
+       AND deadline_at <= ? ORDER BY deadline_at LIMIT 100`,
+  ).all(Date.now()) as Array<{ id: string; deadline_at: number }>;
+  for (const booking of due) reportMissed(db, hub, booking.id, booking.deadline_at);
 }
 
 const WEEKDAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];

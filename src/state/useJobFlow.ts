@@ -91,12 +91,12 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
       });
     };
 
-    const workerFinishes = (id: string) => {
+    const workerFinishes = (id: string, finishedAt = timestamp()) => {
       const booking = read(id);
       if (booking?.job.stage !== 'inProgress') return;
       update(
         id,
-        { stage: 'completionRequested', finishedAt: timestamp() },
+        { stage: 'completionRequested', finishedAt },
         createMessage('worker', t('The work is done. Please have a look.')),
       );
       notify(booking, {
@@ -199,7 +199,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
             workerAsksToStart(id);
             return;
           case 'request_completion':
-            workerFinishes(id);
+            workerFinishes(id, Number(serverEvent.payload?.finishedAt) || timestamp());
             return;
           default:
             return;

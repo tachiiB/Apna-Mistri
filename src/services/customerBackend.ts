@@ -16,14 +16,18 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 // Maps local UI booking IDs -> server SQLite booking IDs
 const serverBookingIds = new Map<string, string>();
+const localBookingIds = new Map<string, string>();
 
 export function setServerBookingId(localId: string, serverId: string) {
+  const previous = serverBookingIds.get(localId);
+  if (previous && previous !== serverId) localBookingIds.delete(previous);
   serverBookingIds.set(localId, serverId);
+  localBookingIds.set(serverId, localId);
 }
 
-/** A confirmed urgent booking uses the same ID before and after a reload. */
+/** Reuse the ID already targeted by live events when the provider remounts. */
 export function registerServerBooking(serverId: string): string {
-  const localId = 'booking-server-' + serverId;
+  const localId = localBookingIds.get(serverId) ?? 'booking-server-' + serverId;
   setServerBookingId(localId, serverId);
   return localId;
 }
@@ -34,8 +38,7 @@ export function getServerBookingId(localId: string): string {
 
 /** Local ID for a server booking ID, once the server has accepted the booking. */
 export function getLocalBookingId(serverId: string): string | null {
-  for (const [localId, id] of serverBookingIds) if (id === serverId) return localId;
-  return null;
+  return localBookingIds.get(serverId) ?? null;
 }
 
 /** True once the server accepted this booking: real events drive it, demo timers must not. */
@@ -103,7 +106,7 @@ export function currentOffer(row: Record<string, unknown>): PriceOffer | null {
 
 type ExpectedPrice = { workerId: string; pricePkr: number };
 
-async function answerJob(localId: string, action: string): Promise<ServerBookingRow> {
+async function postBookingAction(localId: string, action: string): Promise<ServerBookingRow> {
   const id = getServerBookingId(localId);
   const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/${action}`, {
     method: 'POST',
@@ -172,32 +175,17 @@ export const bookingsApi = {
     return { confirmed: row.status === 'confirmed', timePending: row.status === 'timePending' };
   },
 
-  async refuseTime(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-time`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
+  refuseTime: (localId: string) => postBookingAction(localId, 'refuse-time'),
 
-  async proposeTime(localId: string, slot: { day: string; from: string; to: string }) {
+  async proposeTime(localId: string, slot: TimeSlot, deadline?: number): Promise<ServerBookingRow> {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
       method: 'POST',
       headers: await authHeaders(),
-      body: JSON.stringify(slot),
+      body: JSON.stringify({ ...slot, deadline }),
     });
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
-
-  async reportMissedTime(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/missed-time`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+    return res.json();
   },
 
   async acceptTime(localId: string, expected: ExpectedPrice & TimeSlot) {
@@ -223,9 +211,9 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  confirmStart: (localId: string) => answerJob(localId, 'confirm-start'),
-  refuseStart: (localId: string) => answerJob(localId, 'refuse-start'),
-  confirmComplete: (localId: string) => answerJob(localId, 'confirm-complete'),
+  confirmStart: (localId: string) => postBookingAction(localId, 'confirm-start'),
+  refuseStart: (localId: string) => postBookingAction(localId, 'refuse-start'),
+  confirmComplete: (localId: string) => postBookingAction(localId, 'confirm-complete'),
 
   async rate(localId: string, stars: number, comment = '') {
     const id = getServerBookingId(localId);

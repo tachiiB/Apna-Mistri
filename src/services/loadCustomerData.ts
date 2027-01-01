@@ -1,6 +1,6 @@
 import type { ImageSourcePropType } from 'react-native';
 
-import type { Booking, BookingStatus } from '../data/bookings';
+import type { Booking, BookingStatus, TimeHold } from '../data/bookings';
 import type { Category } from '../data/categories';
 import { newJob, type ChatMessage, type JobStage } from '../data/job';
 import type { SupportCategory, SupportQuery } from '../data/support';
@@ -40,12 +40,29 @@ function toMessage(row: Record<string, unknown>, from: ChatMessage['from']): Cha
 
 async function toBooking(row: ServerBookingRow): Promise<Booking> {
   const localId = registerServerBooking(row.id);
-  const slot = { day: str(row.slot_day), from: str(row.slot_from), to: str(row.slot_to) };
-  const proposal =
-    row.status === 'timePending' && row.proposed_by === 'worker' && row.deadline_at == null &&
-    row.proposed_day && row.proposed_from && row.proposed_to
-      ? { day: str(row.proposed_day), from: str(row.proposed_from), to: str(row.proposed_to) }
-      : null;
+  const requested = { day: str(row.slot_day), from: str(row.slot_from), to: str(row.slot_to) };
+  const pending = row.mode === 'scheduled' && row.status === 'timePending';
+  const proposed = pending && row.proposed_day && row.proposed_from && row.proposed_to
+    ? { day: str(row.proposed_day), from: str(row.proposed_from), to: str(row.proposed_to) }
+    : null;
+  const deadline = num(row.deadline_at);
+  const attempt = num(row.time_attempt) || (row.proposed_by === 'customer' && deadline ? 2 : 1);
+  const slot = proposed && (row.proposed_by === 'customer' || attempt > 1) ? proposed : requested;
+  let hold: TimeHold | null = null;
+  if (pending && deadline > 0) {
+    const refused = proposed ?? requested;
+    hold = deadline > Date.now()
+      ? { status: 'waiting', refused, attempt, deadline }
+      : { status: 'expired', refused, attempt };
+  } else if (proposed && row.proposed_by === 'customer') {
+    hold = { status: 'proposed', refused: requested, attempt };
+  } else if (pending && row.proposed_by == null && num(row.time_attempt) > 0) {
+    hold = { status: 'expired', refused: proposed ?? requested, attempt };
+  }
+  const proposal = !hold && row.proposed_by === 'worker' ? proposed : null;
+  const startedAt = num(row.started_at_ms) || null;
+  // Older completed rows only recorded customer confirmation.
+  const finishedAt = num(row.finished_at_ms) || (row.job_stage === 'completed' ? num(row.completed_at_ms) : 0) || null;
   const worker = {
     id: str(row.worker_id),
     name: str(row.worker_name, 'Worker'),
@@ -87,11 +104,14 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
     },
     offer: currentOffer(row),
     proposal,
-    hold: null,
+    hold,
     notYetCount: num(row.not_yet_count),
     missedReplies: num(row.missed_replies),
     job: {
       ...newJob(),
+      departedAt: num(row.departed_at) || null,
+      startedAt,
+      finishedAt,
       stage: (str(row.job_stage, 'confirmed') as JobStage) || 'confirmed',
       startRequested: num(row.start_requested) === 1,
       rating: row.rating_stars ? num(row.rating_stars) : null,
