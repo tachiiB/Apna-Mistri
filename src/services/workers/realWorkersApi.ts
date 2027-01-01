@@ -24,7 +24,7 @@ type ApiNearbyRow = {
   };
   area: string;
   distanceKm: number;
-  free: { day: string; from: string; to: string };
+  free: NearbyWorker['free'];
 };
 
 export const realWorkersApi: WorkersApi = {
@@ -48,7 +48,7 @@ export const realWorkersApi: WorkersApi = {
       },
       area: r.area,
       distanceKm: r.distanceKm,
-      free: r.free,
+      free: r.free ?? null,
     }));
   },
 

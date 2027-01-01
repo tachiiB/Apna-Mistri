@@ -27,7 +27,9 @@ export default function FindWorkersRoute() {
       query={query}
       category={category}
       suggestions={suggestCategories(query)}
-      result={result}
+      result={result?.status === 'found'
+        ? { ...result, workers: result.workers.filter(({ free }) => free !== null) }
+        : result}
       location={search.location}
       onChangeQuery={(text) => {
         setQuery(text);
@@ -40,6 +42,7 @@ export default function FindWorkersRoute() {
       onRetry={retry}
       onBack={goBack}
       onViewProfile={({ worker, free }) => {
+        if (!free) return;
         update({
           type: 'scheduled',
           category,

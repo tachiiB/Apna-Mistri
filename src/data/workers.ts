@@ -22,8 +22,8 @@ export type NearbyWorker = {
   /** Where the worker is based, e.g. "Raiwind, Lahore". */
   area: string;
   distanceKm: number;
-  /** The next hours the worker is free. */
-  free: TimeSlot;
+  /** Today's window is null on a day off. Other dates can still be bookable. */
+  free: TimeSlot | null;
 };
 
 /** BACKEND(sample-data): replace with the workers the server finds for a search. */
