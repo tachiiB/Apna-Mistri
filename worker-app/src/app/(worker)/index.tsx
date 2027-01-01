@@ -54,7 +54,9 @@ export default function HomeRoute() {
   useLanguage();
   const focused = useIsFocused();
   const { profile, earnings, requests, requestSessions, newRequestCount, unreadCount, online, setOnline } = useWorker();
-  const { upcoming, present } = useBookingPeriods();
+  const { upcoming, present, past } = useBookingPeriods();
+  // These periods contain only confirmed bookings. Past contains completed jobs.
+  const confirmed = past.length + present.length + upcoming.length;
   const request = requests.find(({ id }) => requestSessions[id]?.status === 'new');
   const booking = present.at(0) ?? upcoming.at(0);
   const openProfile = () => router.navigate('/edit-profile');
@@ -67,7 +69,7 @@ export default function HomeRoute() {
         data={{
           worker: {
             location: profile.serviceArea || '',
-            completionRate: profile.jobCount > 0 ? 100 : 0,
+            completionRate: confirmed ? Math.round((past.length * 100) / confirmed) : 0,
             name: profile.name,
             avatar: profile.avatar,
             verified: profile.verified,
