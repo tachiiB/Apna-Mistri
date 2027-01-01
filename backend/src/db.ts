@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { cleanupStaleTokens } from './pushTokens.js';
 import bcrypt from 'bcryptjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ export function createDb(dbPath: string = DB_PATH): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
   migrate(db);
+  cleanupStaleTokens(db);
   // Demo seed only outside production, or when explicitly requested.
   // Demo seed is opt-in only, never in production (admin phase, part 13).
   if (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1') seedData(db);
@@ -110,6 +112,7 @@ function initSchema(db: DatabaseSync) {
       proposed_to TEXT,
       missed_replies INTEGER NOT NULL DEFAULT 0,
       deadline_at INTEGER,
+      time_attempt INTEGER NOT NULL DEFAULT 0,
       start_requested INTEGER NOT NULL DEFAULT 0,
       not_yet_count INTEGER NOT NULL DEFAULT 0,
       worker_latitude REAL,
@@ -120,6 +123,7 @@ function initSchema(db: DatabaseSync) {
       proposed_by TEXT,
       departed_at INTEGER,
       started_at_ms INTEGER,
+      finished_at_ms INTEGER,
       completed_at_ms INTEGER,
       completed_at TEXT,
       earnings_credited INTEGER NOT NULL DEFAULT 0,
@@ -243,6 +247,14 @@ function initSchema(db: DatabaseSync) {
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','succeeded','failed','refunded')),
       provider_reference TEXT DEFAULT '', created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS push_tokens (
+      token TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK(role IN ('customer','worker')),
+      user_id TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT 'unknown',
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS complaints (
       id TEXT PRIMARY KEY, booking_id TEXT REFERENCES bookings(id),
       customer_id TEXT REFERENCES customers(id), worker_id TEXT REFERENCES workers(id),
@@ -260,10 +272,21 @@ function tableColumns(db: DatabaseSync, table: string) {
 function addColumnIfMissing(db: DatabaseSync, table: string, column: string, ddl: string) {
   if (!tableColumns(db, table).some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+    return true;
   }
+  return false;
 }
 
 function migrate(db: DatabaseSync) {
+  // The original NOT NULL coordinates also held area defaults for text-only addresses.
+  // Only infer legacy pins once. Explicit new pins may equal those defaults.
+  if (addColumnIfMissing(db, 'bookings', 'has_pin', 'INTEGER NOT NULL DEFAULT 0')) {
+    db.exec('UPDATE bookings SET has_pin = 1 WHERE latitude <> 31.512 OR longitude <> 74.352');
+  }
+  if (addColumnIfMissing(db, 'customers', 'has_pin', 'INTEGER NOT NULL DEFAULT 0')) {
+    db.exec('UPDATE customers SET has_pin = 1 WHERE latitude <> 31.5204 OR longitude <> 74.3587');
+  }
+
   // Worker accounts (phase 2): login + approval status + availability/goal.
   addColumnIfMissing(db, 'workers', 'email', 'TEXT');
   addColumnIfMissing(db, 'workers', 'password_hash', 'TEXT');
@@ -298,7 +321,9 @@ function migrate(db: DatabaseSync) {
   addColumnIfMissing(db, 'bookings', 'last_offer_from', 'TEXT');
   addColumnIfMissing(db, 'bookings', 'proposed_by', 'TEXT');
   addColumnIfMissing(db, 'bookings', 'departed_at', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'time_attempt', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'bookings', 'started_at_ms', 'INTEGER');
+  addColumnIfMissing(db, 'bookings', 'finished_at_ms', 'INTEGER');
   addColumnIfMissing(db, 'bookings', 'completed_at_ms', 'INTEGER');
   // Jobs completed before earnings existed count once, from their completion.
   db.exec(`UPDATE bookings SET earnings_credited = 1, completed_at = COALESCE(completed_at, created_at)
@@ -322,6 +347,11 @@ function migrate(db: DatabaseSync) {
     }
   }
 
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_active_schedule ON bookings(worker_id, slot_day)
+           WHERE mode = 'scheduled' AND status = 'confirmed' AND job_stage <> 'completed'`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_booking_deadline ON bookings(deadline_at)
+           WHERE status = 'timePending' AND mode = 'scheduled' AND deadline_at IS NOT NULL`);
+
   // Admin phase: account/verification split, support conversation state, audit.
   addColumnIfMissing(db, 'customers', 'status', "TEXT NOT NULL DEFAULT 'active'");
   addColumnIfMissing(db, 'customers', 'city', "TEXT NOT NULL DEFAULT 'Lahore'");
@@ -333,18 +363,24 @@ function migrate(db: DatabaseSync) {
            WHERE verification_status='pending' AND status != 'pending'`);
   addColumnIfMissing(db, 'bookings', 'cancellation_reason', "TEXT DEFAULT ''");
   for (const t of ['support_queries','worker_support_queries']) {
-    addColumnIfMissing(db, t, 'workflow_status', "TEXT NOT NULL DEFAULT 'open'");
+    // Only pre-workflow tickets need a default. Never reopen a closed ticket on startup.
+    if (addColumnIfMissing(db, t, 'workflow_status', "TEXT NOT NULL DEFAULT 'open'")) {
+      db.exec(`UPDATE ${t} SET workflow_status='waiting' WHERE status='accepted'`);
+    }
     addColumnIfMissing(db, t, 'booking_id', 'TEXT');
-    addColumnIfMissing(db, t, 'updated_at', 'TEXT');
+    if (addColumnIfMissing(db, t, 'updated_at', 'TEXT')) {
+      db.exec(`UPDATE ${t} SET updated_at=created_at`);
+    }
   }
-  db.exec(`UPDATE support_queries SET workflow_status = CASE WHEN status='accepted' THEN 'waiting' ELSE 'open' END,
-             updated_at = COALESCE(updated_at, created_at)`);
-  db.exec(`UPDATE worker_support_queries SET workflow_status = CASE WHEN status='accepted' THEN 'waiting' ELSE 'open' END,
-             updated_at = COALESCE(updated_at, created_at)`);
+  for (const t of ['support_messages', 'worker_support_messages']) {
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${t}_query ON ${t}(query_id, id)`);
+  }
   addColumnIfMissing(db, 'support_messages', 'read_at', 'TEXT');
   addColumnIfMissing(db, 'worker_support_messages', 'read_at', 'TEXT');
   addColumnIfMissing(db, 'ratings', 'moderation_status', "TEXT NOT NULL DEFAULT 'visible'");
   addColumnIfMissing(db, 'ratings', 'moderation_note', "TEXT DEFAULT ''");
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_push_tokens_seen ON push_tokens(last_seen_at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_push_tokens_owner ON push_tokens(role, user_id)`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_idempotency
            ON bookings(customer_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
 }
@@ -355,8 +391,8 @@ function seedData(db: DatabaseSync) {
     const now = new Date().toISOString();
     const demoHash = bcrypt.hashSync('demo1234', 10);
     db.prepare(`
-      INSERT INTO customers (id, full_name, email, phone, address, latitude, longitude, password_hash, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, full_name, email, phone, address, latitude, longitude, has_pin, password_hash, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run('cust-demo-1', 'Ayesha Khan', 'customer@demo.test', '03011111111', 'Gulberg III, Lahore', 31.5120, 74.3520, demoHash, now);
   }
 
@@ -406,7 +442,8 @@ function ensureAdminAccount(db: DatabaseSync) {
   const adminEmail = (process.env.ADMIN_EMAIL || (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1' ? 'admin@demo.test' : '')).toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO === '1' ? 'demo1234' : '');
   if (adminEmail && adminPassword) {
-    const existingAdmin = db.prepare('SELECT id FROM admin_users WHERE LOWER(email) = ?').get(adminEmail);
+    // The dashboard can change the original admin's email. Never re-create that account.
+    const existingAdmin = db.prepare("SELECT id FROM admin_users WHERE id = 'admin-1' OR LOWER(email) = ?").get(adminEmail);
     if (!existingAdmin) {
       const now2 = new Date().toISOString();
       db.prepare(`INSERT INTO admin_users (id,email,name,password_hash,role,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`)

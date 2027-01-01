@@ -20,13 +20,16 @@ export default function NegotiationRoute() {
 
 function Negotiation({ worker, category }: { worker: Worker; category: Category }) {
   const { search, removeOffer } = useSearch();
-  const { addBooking } = useCustomer();
+  const { addBooking, watchTalk } = useCustomer();
   const { location, urgentWindow: slot, description } = search;
-  const { messages, counterPkr, agreed, workerOfferPkr, getServerBookingId, send, offer, confirmOnServer, endOnServer } =
-    useNegotiation(worker, { category, location, slot, description });
+  const {
+    messages, notice, movedTo, counterPkr, agreed, workerOfferPkr, getServerBookingId, getMessages,
+    send, offer, confirmOnServer, endOnServer,
+  } = useNegotiation(worker, { category, location, coords: search.coords, slot, description, watchTalk });
+  if (movedTo) return <Redirect href={`/booking/${movedTo}`} />;
 
   const confirm = async (amountPkr: number) => {
-    await confirmOnServer().catch(() => {});
+    if (!(await confirmOnServer(amountPkr))) return;
     const text = t('Agreed. I confirm the booking at {price}.', { price: formatPkr(amountPkr) });
     const id = addBooking({
       type: 'urgent',
@@ -38,7 +41,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
       description,
       agreedPricePkr: amountPkr,
       serverBookingId: getServerBookingId() ?? undefined,
-      messages: [...messages, createMessage('customer', text)],
+      messages: [...getMessages(), createMessage('customer', text)],
       search,
     });
     // Closes the whole flow, so Back does not return to the negotiation.
@@ -47,7 +50,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
 
   return (
     <NegotiationScreen
-      talk={{ worker, category, location, slot, description, messages }}
+      talk={{ worker, category, location, slot, description, messages: notice ? [...messages, notice] : messages }}
       counterPkr={counterPkr}
       workerOfferPkr={workerOfferPkr}
       agreed={agreed}
@@ -55,8 +58,8 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
       onSend={send}
       onOffer={offer}
       onConfirm={confirm}
-      onCannotAgree={() => {
-        void endOnServer();
+      onCannotAgree={async () => {
+        if (!(await endOnServer())) return;
         if (removeOffer(worker)) goBack();
         else router.dismissTo('/book/no-workers');
       }}

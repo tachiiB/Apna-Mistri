@@ -1,9 +1,9 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import type { Booking } from '../data/bookings';
 import type { Earnings } from '../data/earnings';
 import type { ChatMessage, JobSession, JobStage } from '../data/job';
-import { sampleSession } from '../data/job';
 import type { WorkerProfile } from '../data/profile';
-import type { BookingRequest, RequestSession, RequestStatus } from '../data/requests';
+import type { BookingRequest, RequestSession, RequestStatus, TimeHold } from '../data/requests';
 import {
   sampleAvailability,
   WEEKDAYS,
@@ -114,8 +114,6 @@ async function request(path: string, options: RequestInit = {}): Promise<unknown
   }
 }
 
-const FALLBACK_AVATAR = require('../../assets/bookings/ali-khan.jpg');
-
 function slotOf(row: Row, prefix: '' | 'proposed_' | 'proposed'): TimeSlot | null {
   const day = str(row, `${prefix}day`, prefix ? 'proposedDay' : 'slotDay', 'slot_day');
   const from = str(row, `${prefix}from`, prefix ? 'proposedFrom' : 'slotFrom', 'slot_from');
@@ -141,7 +139,7 @@ function receivedLabel(row: Row): string {
 export function mapRequest(row: Row): BookingRequest {
   const id = str(row, 'id', 'bookingId') ?? '';
   const photo = str(row, 'customer_photo', 'customerPhoto', 'profile_photo', 'avatar', 'photo');
-  const avatar = photo ? { uri: photo } : FALLBACK_AVATAR;
+  const avatar = photo?.trim() ? { uri: photo.trim() } : {};
   return {
     id,
     jobNumber: str(row, 'jobNumber', 'job_number', 'reference') ?? id.toUpperCase(),
@@ -161,8 +159,7 @@ export function mapRequest(row: Row): BookingRequest {
     customerSince: num(row, 'customer_since', 'customerSince'),
     firstMessage: str(row, 'firstMessage', 'first_message', 'message') ?? '',
     customerPhone: str(row, 'customer_phone', 'customerPhone', 'phone'),
-    latitude: num(row, 'latitude', 'lat'),
-    longitude: num(row, 'longitude', 'lng', 'lon'),
+    ...(row.has_pin ? coordinates(num(row, 'latitude', 'lat'), num(row, 'longitude', 'lng', 'lon')) : undefined),
   };
 }
 
@@ -204,20 +201,24 @@ export function mapRequestSession(row: Row, request: BookingRequest): RequestSes
   // A proposed slot the customer sent back is the session slot awaiting the
   // worker; a slot the worker sent is the proposal awaiting the customer.
   const proposedBy = str(row, 'proposed_by', 'proposedBy');
-  const hold =
-    status === 'priceAgreed' && proposed && proposedBy === 'customer'
-      ? { status: 'proposed' as const, refused: request.slot ?? proposed }
-      : status === 'priceAgreed' && deadline && deadline > Date.now()
-        ? { status: 'waiting' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' }, deadline }
-        : status === 'priceAgreed' && deadline
-          ? { status: 'expired' as const, refused: proposed ?? request.slot ?? { day: 'Today', from: '', to: '' } }
-          : null;
+  const attempt = num(row, 'time_attempt') ?? 0;
+  let hold: TimeHold | null = null;
+  if (status === 'priceAgreed' && request.slot) {
+    const refused = proposed ?? request.slot;
+    if (deadline) {
+      hold = deadline > Date.now() ? { status: 'waiting', refused, deadline } : { status: 'expired', refused };
+    } else if (proposedBy === 'customer' && proposed) {
+      hold = { status: 'proposed', refused: request.slot };
+    } else if (!proposedBy && attempt > 0) {
+      hold = { status: 'expired', refused };
+    }
+  }
   return {
     status,
     offer,
     agreedPricePkr: num(row, 'agreed_price_pkr', 'agreedPricePkr', 'agreedPrice') ?? null,
-    slot: hold?.status === 'proposed' ? proposed : request.slot,
-    proposal: status === 'priceAgreed' && proposed && proposedBy !== 'customer' && !hold ? proposed : null,
+    slot: hold && proposed && (proposedBy === 'customer' || attempt > 1) ? proposed : request.slot,
+    proposal: status === 'priceAgreed' && proposed && proposedBy === 'worker' && !hold ? proposed : null,
     hold,
     notYetCount,
     missedReplies,
@@ -264,21 +265,24 @@ const JOB_STAGES: JobStage[] = [
 export function mapJobSession(row: Row): JobSession {
   const raw = str(row, 'job_stage', 'jobStage', 'stage') ?? 'confirmed';
   const stage = (JOB_STAGES.includes(raw as JobStage) ? raw : 'confirmed') as JobStage;
-  const base = sampleSession(stage);
   const departedAt = num(row, 'departed_at', 'departedAt');
   const startedAtMs = num(row, 'started_at_ms', 'startedAtMs', 'job_started_at');
   const completedAtMs = num(row, 'completed_at_ms', 'completedAtMs', 'job_completed_at');
+  const finishedAtMs = num(row, 'finished_at_ms', 'finishedAtMs') ??
+    (stage === 'completed' ? completedAtMs : undefined);
+  const elapsed = startedAtMs && finishedAtMs
+    ? Math.max(0, Math.floor((finishedAtMs - startedAtMs) / 1000))
+    : 0;
   return {
-    ...base,
     stage,
     startRequested: bool(row, 'start_requested', 'startRequested') ?? false,
-    departedAt: departedAt ?? (stage === 'departed' ? Date.now() : null),
-    startedAt: startedAtMs ? formatClock(startedAtMs) : base.startedAt,
-    startedDay: startedAtMs ? formatWeekday(startedAtMs) : base.startedDay,
-    elapsed: num(row, 'elapsed_seconds', 'elapsedSeconds', 'elapsed') ?? base.elapsed,
-    runningSince:
-      stage === 'inProgress' ? (startedAtMs ?? Date.now()) : null,
-    completedAt: completedAtMs ? formatClock(completedAtMs) : base.completedAt,
+    departedAt: departedAt ?? null,
+    workerLocation: coordinates(row.worker_latitude, row.worker_longitude),
+    startedAt: startedAtMs ? formatClock(startedAtMs) : '',
+    startedDay: startedAtMs ? formatWeekday(startedAtMs) : '',
+    elapsed,
+    runningSince: stage === 'inProgress' && startedAtMs ? startedAtMs : null,
+    completedAt: completedAtMs ? formatClock(completedAtMs) : '',
     sent: [],
   };
 }
@@ -299,6 +303,7 @@ export function mapMessage(row: Row): ChatMessage {
 }
 
 export type WorkerProfileData = Omit<WorkerProfile, 'jobCount'> & {
+  id?: string;
   jobCount?: number;
   phone?: string;
   email?: string;
@@ -333,9 +338,10 @@ export function mapProfile(data: unknown): WorkerProfileData {
   const photo = str(row, 'profile_photo', 'profilePhoto', 'avatar', 'photo');
   const skillsRaw = row.skills;
   return {
+    id: str(row, 'id'),
     name: str(row, 'name', 'full_name', 'fullName') ?? '',
-    trade: str(row, 'trade', 'category') ?? 'Plumber',
-    avatar: photo ? { uri: photo } : require('../../assets/worker/usman-ahmed.jpg'),
+    trade: str(row, 'trade', 'category') ?? '',
+    avatar: photo?.trim() ? { uri: photo.trim() } : {},
     verified: bool(row, 'verified') ?? str(row, 'status') === 'approved',
     rating: num(row, 'rating') ?? 0,
     jobCount: num(row, 'jobs', 'jobCount', 'job_count'),
@@ -383,6 +389,7 @@ export function mapSupportQuery(row: Row): SupportQuery {
     category: category as SupportCategory,
     details: str(row, 'details', 'description') ?? '',
     status: status === 'accepted' ? 'accepted' : 'submitted',
+    readOnly: row.workflow_status === 'resolved' || row.workflow_status === 'closed',
     referenceId: str(row, 'referenceId', 'reference_id', 'id') ?? null,
     submittedAt: Number.isFinite(at) ? at : Date.now(),
     messages: [],
@@ -486,7 +493,10 @@ export const workerApi = {
       method: 'POST',
       body: JSON.stringify({ sender: 'worker', text, photoUrl }),
     });
-    return mapMessage(asRow(data, 'message'));
+    const row = asRow(data, 'message');
+    if (row.query_id !== queryId || row.sender !== 'worker' || typeof row.id !== 'number')
+      throw new Error('Support message does not match this query.');
+    return mapMessage(row);
   },
 };
 

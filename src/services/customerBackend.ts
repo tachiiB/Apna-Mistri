@@ -1,10 +1,17 @@
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
+import type { BookingType } from '../data/bookingType';
+import type { PriceOffer } from '../data/bookings';
+import type { TimeSlot } from '../utils/bookingTimes';
 import { fetchWithTimeout, getApiBaseUrl } from './apiConfig';
 import { readSession } from './auth/sessionStore';
+import { isDemoMode } from './demoMode';
 
 async function authHeaders(): Promise<Record<string, string>> {
+  // A demo request must not reach the backend, even without an Authorization header.
+  if (isDemoMode()) throw new Error('Customer API unavailable in standalone demo');
   const session = await readSession();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (session?.accessToken) {
+  if (session?.accessToken && !session.accessToken.startsWith('mock-')) {
     headers.Authorization = `Bearer ${session.accessToken}`;
   }
   return headers;
@@ -12,9 +19,20 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 // Maps local UI booking IDs -> server SQLite booking IDs
 const serverBookingIds = new Map<string, string>();
+const localBookingIds = new Map<string, string>();
 
 export function setServerBookingId(localId: string, serverId: string) {
+  const previous = serverBookingIds.get(localId);
+  if (previous && previous !== serverId) localBookingIds.delete(previous);
   serverBookingIds.set(localId, serverId);
+  localBookingIds.set(serverId, localId);
+}
+
+/** Reuse the ID already targeted by live events when the provider remounts. */
+export function registerServerBooking(serverId: string): string {
+  const localId = localBookingIds.get(serverId) ?? 'booking-server-' + serverId;
+  setServerBookingId(localId, serverId);
+  return localId;
 }
 
 export function getServerBookingId(localId: string): string {
@@ -23,8 +41,7 @@ export function getServerBookingId(localId: string): string {
 
 /** Local ID for a server booking ID, once the server has accepted the booking. */
 export function getLocalBookingId(serverId: string): string | null {
-  for (const [localId, id] of serverBookingIds) if (id === serverId) return localId;
-  return null;
+  return localBookingIds.get(serverId) ?? null;
 }
 
 /** True once the server accepted this booking: real events drive it, demo timers must not. */
@@ -32,15 +49,7 @@ export function isLiveBooking(localId: string): boolean {
   return serverBookingIds.has(localId);
 }
 
-let customerCoords: { latitude: number; longitude: number } | null = null;
-export function setCustomerCoords(coords: { latitude: number; longitude: number }) {
-  customerCoords = coords;
-}
-export function getCustomerCoords() {
-  return customerCoords;
-}
-
-export type MapPlace = { displayName: string; latitude: number; longitude: number };
+export type MapPlace = Coordinates & { displayName: string };
 
 export const mapsApi = {
   async search(query: string): Promise<MapPlace[]> {
@@ -59,25 +68,57 @@ export const mapsApi = {
   },
 };
 
+type ServerProfile = Partial<Coordinates> & {
+  id?: string;
+  full_name: string;
+  phone: string;
+  address: string;
+  has_pin: number;
+  profile_photo?: string;
+};
+
 export const profileApi = {
-  async load(): Promise<{ full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string } | null> {
+  async load(): Promise<ServerProfile | null> {
+    if (isDemoMode()) return null;
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       headers: await authHeaders(),
     });
     if (!res.ok) return null;
-    return (await res.json()) as { full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string };
+    return (await res.json()) as ServerProfile;
   },
 
-  async save(fullName: string, address: string) {
+  async save(fullName: string, address: string, coords?: Coordinates) {
+    if (isDemoMode()) return null;
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       method: 'PATCH',
       headers: await authHeaders(),
-      body: JSON.stringify({ fullName, address }),
+      body: JSON.stringify({ fullName, address, ...coords }),
     });
     if (!res.ok) throw new Error(`Save profile failed (${res.status})`);
     return res.json();
   },
 };
+
+/** Both live events and reloads include the previous side's price. Only the last one is open. */
+export function currentOffer(row: Record<string, unknown>): PriceOffer | null {
+  const from = row.last_offer_from;
+  if (row.status !== 'negotiating' || (from !== 'worker' && from !== 'customer')) return null;
+  const amountPkr = from === 'worker' ? row.worker_offer_pkr : row.customer_offer_pkr;
+  return typeof amountPkr === 'number' && Number.isSafeInteger(amountPkr) && amountPkr > 0
+    ? { from, amountPkr } : null;
+}
+
+type ExpectedPrice = { workerId: string; pricePkr: number };
+
+async function postBookingAction(localId: string, action: string): Promise<ServerBookingRow> {
+  const id = getServerBookingId(localId);
+  const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/${action}`, {
+    method: 'POST',
+    headers: await authHeaders(),
+  });
+  if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+  return res.json();
+}
 
 export const bookingsApi = {
   async create(
@@ -87,6 +128,8 @@ export const bookingsApi = {
       category: string;
       mode: 'urgent' | 'scheduled';
       location: string;
+      latitude?: number;
+      longitude?: number;
       slotDay: string;
       slotFrom: string;
       slotTo: string;
@@ -100,8 +143,11 @@ export const bookingsApi = {
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`Create booking failed (${res.status})`);
-    const created = (await res.json()) as { id: string };
-    setServerBookingId(localId, created.id);
+    const created = (await res.json()) as ServerBookingRow;
+    if (!created.id || created.mode !== body.mode || created.worker_id !== body.workerId)
+      throw new Error('Booking does not match request');
+    // The urgent talk ID is only an idempotency key, never a chat or GPS target.
+    if (body.mode === 'scheduled') setServerBookingId(localId, created.id);
     return created;
   },
 
@@ -115,50 +161,51 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  async acceptOffer(localId: string) {
+  async acceptOffer(localId: string, expected: ExpectedPrice & { mode?: BookingType }) {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-offer`, {
       method: 'POST',
       headers: await authHeaders(),
+      body: JSON.stringify({ expected }),
     });
+    if (res.status === 409) {
+      const conflict = await res.json() as { status?: string; workerOfferPkr?: number };
+      return { confirmed: false, waiting: conflict.status === 'negotiating', offer: conflict.workerOfferPkr };
+    }
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+    const row = await res.json() as ServerBookingRow;
+    const mode = expected.mode ?? 'urgent';
+    if (row.id !== id || row.mode !== mode || row.worker_id !== expected.workerId ||
+        row.status !== (mode === 'urgent' ? 'confirmed' : 'timePending') || row.agreed_price_pkr !== expected.pricePkr)
+      throw new Error('Booking price was not accepted');
+    return { confirmed: row.status === 'confirmed', timePending: row.status === 'timePending' };
   },
 
-  async refuseTime(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-time`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
+  refuseTime: (localId: string) => postBookingAction(localId, 'refuse-time'),
 
-  async proposeTime(localId: string, slot: { day: string; from: string; to: string }) {
+  async proposeTime(localId: string, slot: TimeSlot, deadline?: number): Promise<ServerBookingRow> {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/propose-time`, {
       method: 'POST',
       headers: await authHeaders(),
-      body: JSON.stringify(slot),
+      body: JSON.stringify({ ...slot, deadline }),
     });
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+    return res.json();
   },
 
-  async reportMissedTime(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/missed-time`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
-
-  async acceptTime(localId: string) {
+  async acceptTime(localId: string, expected: ExpectedPrice & TimeSlot) {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-time`, {
       method: 'POST',
       headers: await authHeaders(),
+      body: JSON.stringify({ expected }),
     });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+    if (!res.ok) return false;
+    const row = await res.json() as ServerBookingRow;
+    return row.id === id && row.mode === 'scheduled' && row.worker_id === expected.workerId &&
+      row.status === 'confirmed' && row.agreed_price_pkr === expected.pricePkr &&
+      row.slot_day === expected.day && row.slot_from === expected.from && row.slot_to === expected.to;
   },
 
   async endNegotiation(localId: string) {
@@ -170,32 +217,9 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  async confirmStart(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-start`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
-
-  async refuseStart(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/refuse-start`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Refuse start failed (${res.status})`);
-  },
-
-  async confirmComplete(localId: string) {
-    const id = getServerBookingId(localId);
-    const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/confirm-complete`, {
-      method: 'POST',
-      headers: await authHeaders(),
-    });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
-  },
+  confirmStart: (localId: string) => postBookingAction(localId, 'confirm-start'),
+  refuseStart: (localId: string) => postBookingAction(localId, 'refuse-start'),
+  confirmComplete: (localId: string) => postBookingAction(localId, 'confirm-complete'),
 
   async rate(localId: string, stars: number, comment = '') {
     const id = getServerBookingId(localId);
@@ -260,6 +284,8 @@ export const customerDataApi = {
   },
 };
 
+export const supportReadOnly = (workflow: unknown) => workflow === 'resolved' || workflow === 'closed';
+
 export const supportApi = {
   async submitQuery(category: string, details: string): Promise<{ id: string; status: string }> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support`, {
@@ -271,13 +297,17 @@ export const supportApi = {
     return (await res.json()) as { id: string; status: string };
   },
 
-  async sendMessage(queryId: string, text: string) {
+  async sendMessage(queryId: string, text: string, photoUrl = ''): Promise<Record<string, unknown> | null> {
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/support/${queryId}/messages`, {
       method: 'POST',
       headers: await authHeaders(),
-      body: JSON.stringify({ sender: 'customer', text }),
+      body: JSON.stringify({ sender: 'customer', text, photoUrl }),
     });
+    if (res.status === 409) return null;
     if (!res.ok) throw new Error(`Support message failed (${res.status})`);
-    return res.json();
+    const row = await res.json();
+    if (row?.query_id !== queryId || row.sender !== 'customer' || typeof row.id !== 'number')
+      throw new Error('Support message does not match this query.');
+    return row;
   },
 };

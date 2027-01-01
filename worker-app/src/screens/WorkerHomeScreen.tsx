@@ -29,7 +29,6 @@ const art = {
   backdrop: require('../../assets/worker-home/worker_backdrop.jpg'),
   headerFlag: require('../../assets/worker-home/worker_header_flag.png'),
   profileScaffold: require('../../assets/worker-home/worker_profile_scaffold.jpg'),
-  avatar: require('../../assets/worker-home/worker_ali_raza.jpg'),
 };
 
 /** Single-colour glyphs, tinted at render time. `w`/`h` are design units. */
@@ -145,42 +144,6 @@ export type WorkerHomeData = {
   pendingRequests: number;
 };
 
-/** Sample content from the design. Pass `data` to replace it. */
-export const sampleWorkerHome: WorkerHomeData = {
-  worker: {
-    name: 'Ali Raza',
-    avatar: art.avatar,
-    verified: true,
-    rating: '4.8',
-    jobs: 248,
-    location: 'Lahore, Pakistan',
-    completionRate: 98,
-  },
-  hasUnreadNotifications: true,
-  specialties: [
-    { id: 'pipe-repair', label: 'Pipe Repair', icon: 'pipeElbow' },
-    { id: 'tap-fitting', label: 'Tap Fitting', icon: 'faucet' },
-    { id: 'drainage', label: 'Drainage', icon: 'drain' },
-    { id: 'water-pumps', label: 'Water Pumps', icon: 'pump' },
-  ],
-  request: {
-    type: 'scheduled',
-    title: 'Plumbing Repair',
-    icon: 'pipeRun',
-    time: 'Tuesday, 10:00 AM – 12:00 PM',
-    location: 'DHA Phase 5, Lahore',
-    startingPrice: 2500,
-  },
-  booking: {
-    type: 'scheduled',
-    customer: 'Usman Ahmed',
-    time: 'Tue, 16 Dec • 2:00 PM – 4:00 PM',
-    note: 'Auto-blocked in My Schedule.',
-  },
-  earnings: { today: 5200, monthlyGoal: 40000, goalProgress: 0.62 },
-  pendingRequests: 1,
-};
-
 const tabs: { id: WorkerTab; label: string; icon: GlyphName }[] = [
   { id: 'home', label: 'Home', icon: 'navHome' },
   { id: 'bookings', label: 'Bookings', icon: 'navCalendar' },
@@ -233,7 +196,7 @@ function useScreen(): Metrics {
 /* -------------------------------------------------------------------------- */
 
 export type WorkerHomeScreenProps = {
-  data?: WorkerHomeData;
+  data: WorkerHomeData;
   /** Overrides the device safe area. Needs a `SafeAreaProvider` above the screen either way. */
   insets?: Insets;
   initiallyOnline?: boolean;
@@ -251,7 +214,7 @@ export type WorkerHomeScreenProps = {
 };
 
 export default function WorkerHomeScreen({
-  data = sampleWorkerHome,
+  data,
   insets,
   initiallyOnline = false,
   onToggleOnline,

@@ -10,6 +10,7 @@ export function useOpenNotification() {
 
   return ({ id, kind, targetId }: AppNotification) => {
     markRead(id);
+    if (targetId.startsWith('admin-notice-')) return router.navigate('/notifications');
     switch (kind) {
       case 'scheduledRequest':
       case 'urgentRequest':

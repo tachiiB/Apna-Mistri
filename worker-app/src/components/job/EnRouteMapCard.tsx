@@ -1,3 +1,5 @@
+import { JobMap } from '@apna-mistri/job-map';
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import { useIsFocused } from 'expo-router';
 import { memo, useEffect, useState } from 'react';
 import { Image, Modal, Pressable, View, type ImageSourcePropType } from 'react-native';
@@ -84,7 +86,7 @@ function useTripProgress(departedAt: number | null) {
     }, DEMO_UPDATE_MS);
     return () => clearInterval(timer);
   }, [departedAt]);
-  if (departedAt === null || !isDemoMode()) return 0; // live: no fake trip playback
+  if (departedAt === null) return 0; // live: no fake trip playback
   return Math.min(Math.max(now - departedAt, 0) / DEMO_TRIP_MS, 1) * DEMO_STOP_AT;
 }
 
@@ -231,14 +233,24 @@ function TripMap({
   );
 }
 
-type Props = Omit<TripProps, 'progress'> & { departedAt: number | null };
+type Props = Omit<TripProps, 'progress'> & {
+  departedAt: number | null;
+  destination?: Coordinates;
+  workerLocation?: Coordinates;
+};
 
 /** Live location of the worker on the way to the customer. Opens full screen when tapped. */
-export function EnRouteMapCard({ departedAt, ...trip }: Props) {
+export function EnRouteMapCard({ departedAt, destination, workerLocation, ...trip }: Props) {
   const insets = useSafeAreaInsets();
   const [expanded, setExpanded] = useState(false);
   const focused = useIsFocused();
-  const progress = useTripProgress(departedAt);
+  const demo = isDemoMode();
+  const progress = useTripProgress(demo ? departedAt : null);
+  const map = (full: boolean) => {
+    const fallback = <TripMap full={full} progress={progress} {...trip} />;
+    if (demo) return fallback;
+    return <JobMap destination={destination} worker={workerLocation}>{fallback}</JobMap>;
+  };
   const close = () => setExpanded(false);
 
   return (
@@ -262,8 +274,8 @@ export function EnRouteMapCard({ departedAt, ...trip }: Props) {
           </AppText>
           <ExpandIcon size={13.6} />
         </View>
-        <View style={styles.map}>
-          <TripMap progress={progress} {...trip} />
+        <View pointerEvents="none" style={styles.map}>
+          {map(false)}
         </View>
       </Pressable>
 
@@ -276,7 +288,7 @@ export function EnRouteMapCard({ departedAt, ...trip }: Props) {
         onRequestClose={close}
       >
         <View style={styles.fullScreen}>
-          <TripMap full progress={progress} {...trip} />
+          {map(true)}
           <View style={[styles.bar, { marginTop: insets.top + scale(8) }]}>
             <BusIcon size={14.4} />
             <View style={styles.barText}>

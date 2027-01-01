@@ -9,6 +9,11 @@ export const CATEGORIES = ['Plumber','Electrician','Carpenter','Painter','AC Tec
 export const validPrice = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= MIN_COUNTER_PKR;
 
+export function validCoordinates(latitude: unknown, longitude: unknown) {
+  return typeof latitude === 'number' && Math.abs(latitude) <= 90 &&
+    typeof longitude === 'number' && Math.abs(longitude) <= 180;
+}
+
 export type BookingRow = Record<string, unknown> & {
   id: string;
   customer_id: string;
@@ -21,6 +26,53 @@ export type BookingRow = Record<string, unknown> & {
 
 export function getBooking(db: DatabaseSync, id: string): BookingRow | undefined {
   return db.prepare('SELECT * FROM bookings WHERE id = ?').get(id) as BookingRow | undefined;
+}
+
+export function parseClock(t: string): number | null {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*(AM|PM)\s*$/i.exec(t || '');
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h < 1 || h > 12 || min > 59) return null;
+  return ((h % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + min;
+}
+
+export const ACTIVE_SCHEDULE = "mode = 'scheduled' AND status = 'confirmed' AND job_stage <> 'completed'";
+
+export function isSlotFree(busy: (number | null)[][], start: number, end: number) {
+  return busy.every(([a, b]) => a !== null && b !== null && (end <= a || start >= b));
+}
+
+/** Same half-open intervals as WorkerProvider.findConflict. Urgent jobs have no reserved time. */
+export function scheduleFree(db: DatabaseSync, worker: string, day: string, from: string, to: string) {
+  const start = parseClock(from), end = parseClock(to);
+  if (start === null || end === null || start >= end) return false;
+  const busy = db.prepare(`SELECT slot_from, slot_to FROM bookings
+    WHERE worker_id = ? AND slot_day = ? AND ${ACTIVE_SCHEDULE}`).all(worker, day) as
+    { slot_from: string; slot_to: string }[];
+  return isSlotFree(busy.map(row => [parseClock(row.slot_from), parseClock(row.slot_to)]), start, end);
+}
+
+/** Lock before checking the calendar. Both accept paths commit only the proposal they read. */
+export function confirmScheduledTime(db: DatabaseSync, bk: BookingRow): boolean {
+  const { worker_id: worker, proposed_day: day, proposed_from: from, proposed_to: to,
+    proposed_by: by, agreed_price_pkr: price } = bk;
+  if (!worker || typeof day !== 'string' || typeof from !== 'string' || typeof to !== 'string' ||
+      typeof by !== 'string' || typeof price !== 'number') return false;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const ok = scheduleFree(db, worker, day, from, to) && db.prepare(`
+      UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
+        slot_day = proposed_day, slot_from = proposed_from, slot_to = proposed_to
+      WHERE id = ? AND worker_id = ? AND mode = 'scheduled' AND status = 'timePending'
+        AND deadline_at IS NULL AND agreed_price_pkr = ? AND proposed_by = ?
+        AND proposed_day = ? AND proposed_from = ? AND proposed_to = ?
+    `).run(bk.id, worker, price, by, day, from, to).changes === 1;
+    db.exec('COMMIT');
+    return ok;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 /** Every booking event goes to BOTH parties, tagged with who caused it. */
@@ -109,8 +161,7 @@ export function applyWorkerEvent(
   if (event === 'send_time' && (!day || !from || !to)) {
     return { status: 400, body: { error: 'day, from, to are required' } };
   }
-  if (event === 'location' && (typeof latitude !== 'number' || typeof longitude !== 'number' ||
-      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)) {
+  if (event === 'location' && !validCoordinates(latitude, longitude)) {
     return { status: 400, body: { error: 'Valid latitude and longitude are required' } };
   }
   // State guards: price first, then time; job steps in order.
@@ -122,9 +173,9 @@ export function applyWorkerEvent(
     declined: st !== 'confirmed',
     counter_offer: st === 'waiting' || st === 'negotiating',
     price_agreed: st === 'waiting' || st === 'negotiating',
-    send_time: st === 'timePending' && bk.agreed_price_pkr != null,
-    accept_time: st === 'timePending' && bk.proposed_by === 'customer' && bk.agreed_price_pkr != null,
-    refuse_time: st === 'timePending' && bk.proposed_by === 'customer',
+    send_time: st === 'timePending' && bk.agreed_price_pkr != null && bk.deadline_at == null && bk.proposed_by !== 'customer',
+    accept_time: st === 'timePending' && bk.deadline_at == null && bk.proposed_by === 'customer' && bk.agreed_price_pkr != null,
+    refuse_time: st === 'timePending' && bk.deadline_at == null && bk.proposed_by === 'customer',
     departed: st === 'confirmed' && stage === 'confirmed',
     arrived: st === 'confirmed' && stage === 'departed',
     request_start: st === 'confirmed' && stage === 'arrived',
@@ -211,18 +262,17 @@ export function applyWorkerEvent(
     }
   } else if (event === 'send_time') {
     db.prepare(
-      `UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'worker', deadline_at = NULL WHERE id = ?`,
+      `UPDATE bookings SET status = 'timePending', proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'worker', deadline_at = NULL, time_attempt = 0 WHERE id = ?`,
     ).run(day!, from!, to!, id);
   } else if (event === 'accept_time') {
-    db.prepare(
-      `UPDATE bookings SET status = 'confirmed', job_stage = 'confirmed',
-           agreed_price_pkr = COALESCE(agreed_price_pkr, customer_offer_pkr, worker_offer_pkr),
-           slot_day = COALESCE(proposed_day, slot_day), slot_from = COALESCE(proposed_from, slot_from),
-           slot_to = COALESCE(proposed_to, slot_to), deadline_at = NULL
-       WHERE id = ?`,
-    ).run(id);
+    // Older workers omit the slot. Newer clients echo what the worker saw before tapping.
+    const changed = (day !== undefined || from !== undefined || to !== undefined) &&
+      (day !== bk.proposed_day || from !== bk.proposed_from || to !== bk.proposed_to);
+    if (changed || !confirmScheduledTime(db, bk)) {
+      return { status: 409, body: { error: 'The proposed time is no longer available.' } };
+    }
   } else if (event === 'refuse_time') {
-    db.prepare(`UPDATE bookings SET status = 'timePending', deadline_at = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE bookings SET status = 'timePending', time_attempt = MAX(1, time_attempt) + 1, deadline_at = ? WHERE id = ?`).run(
       Date.now() + NEW_TIME_LIMIT_MS,
       id,
     );
@@ -238,16 +288,19 @@ export function applyWorkerEvent(
       request_start: 'arrived',
       request_completion: 'completionRequested',
     };
+    const now = Date.now();
     db.prepare(
       `UPDATE bookings SET job_stage = ?, start_requested = ?,
+           finished_at_ms = CASE WHEN ? = 'request_completion' THEN ? ELSE finished_at_ms END,
            departed_at = CASE WHEN ? = 'departed' THEN ? ELSE departed_at END
        WHERE id = ?`,
-    ).run(stageMap[event], event === 'request_start' ? 1 : 0, event, Date.now(), id);
+    ).run(stageMap[event], event === 'request_start' ? 1 : 0, event, now, event, now, id);
     const updated = getBooking(db, id)!;
     pushBooking(hub, updated, event, 'worker', 'job:event', {
       bookingId: id,
       event,
       stage: stageMap[event],
+      finishedAt: updated.finished_at_ms,
     });
     pushBooking(hub, updated, event, 'worker');
     return { status: 200, body: updated };

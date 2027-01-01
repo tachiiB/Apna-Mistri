@@ -15,6 +15,7 @@ type Props = { item: NearbyWorker; category: Category; onViewProfile: () => void
 /** A worker in the results of "Find workers". */
 export function NearbyWorkerCard({ item, category, onViewProfile }: Props) {
   const { worker, area, distanceKm, free } = item;
+  if (!free) return null;
   return (
     <Card style={styles.card}>
       <View style={styles.row}>

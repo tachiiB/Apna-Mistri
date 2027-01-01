@@ -1,11 +1,15 @@
-import { useMemo } from 'react';
+import { coordinates } from '@apna-mistri/job-map/coordinates';
+import { useMemo, useRef } from 'react';
 
 import { t } from '../i18n';
 import type { Booking } from '../data/bookings';
 import { DEMO_TRIP_MS, jobSeconds, type ChatMessage, type Job } from '../data/job';
 import { firstName } from '../data/workers';
 import { formatClock, formatDuration } from '../utils/format';
-import { bookingsApi, getCustomerCoords, getLocalBookingId, isLiveBooking } from '../services/customerBackend';
+import {
+  bookingsApi, getLocalBookingId, getServerBookingId, isLiveBooking,
+  type ServerBookingRow,
+} from '../services/customerBackend';
 import { isDemoMode } from '../services/demoMode';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
@@ -24,12 +28,20 @@ const DEMO_WORK_MS = 20_000;
 
 const timestamp = () => Date.now();
 
+const answers = {
+  confirm_start: { send: bookingsApi.confirmStart, stage: 'inProgress' },
+  refuse_start: { send: bookingsApi.refuseStart, stage: 'arrived' },
+  confirm_complete: { send: bookingsApi.confirmComplete, stage: 'completed' },
+};
+type JobAnswer = keyof typeof answers;
+
 /**
  * A confirmed job. The worker departs, arrives and marks the work done. The timer only starts when
  * the customer confirms the start, and the job is only completed when the customer confirms that.
  */
 export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
   const later = useTimers();
+  const pending = useRef(new Map<string, Promise<ServerBookingRow>>());
 
   return useMemo(() => {
     const update = (id: string, changes: Partial<Job>, ...messages: ChatMessage[]) => {
@@ -80,12 +92,12 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
       });
     };
 
-    const workerFinishes = (id: string) => {
+    const workerFinishes = (id: string, finishedAt = timestamp()) => {
       const booking = read(id);
       if (booking?.job.stage !== 'inProgress') return;
       update(
         id,
-        { stage: 'completionRequested', finishedAt: timestamp() },
+        { stage: 'completionRequested', finishedAt },
         createMessage('worker', t('The work is done. Please have a look.')),
       );
       notify(booking, {
@@ -95,48 +107,69 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
       });
     };
 
-    return {
-      /** Call this once a booking is confirmed. */
-      beginJob: (id: string) => {
-        if (isDemoMode() && !isLiveBooking(id)) later(() => workerDeparts(id), DEMO_DEPART_MS);
-      },
-      /** The worker may start, and the timer runs. */
-      confirmStart: (id: string) => {
-        if (!read(id)?.job.startRequested) return;
-        const now = timestamp();
-        bookingsApi.confirmStart(id).catch(() => {});
+    const awaiting = (booking: Booking | undefined, action: JobAnswer) => {
+      if (booking?.status !== 'confirmed') return false;
+      return action === 'confirm_complete'
+        ? booking.job.stage === 'completionRequested'
+        : booking.job.stage === 'arrived' && booking.job.startRequested;
+    };
+
+    // HTTP and the booking:update echo can arrive in either order.
+    const applyAnswer = (id: string, action: JobAnswer, row?: Record<string, unknown>) => {
+      const booking = read(id);
+      if (!booking || !awaiting(booking, action)) return;
+      const demo = isDemoMode() && !isLiveBooking(id);
+      if (!demo) {
+        if (!isLiveBooking(id) || row?.id !== getServerBookingId(id) || row.worker_id !== booking.worker.id ||
+            row.mode !== booking.type || row.status !== 'confirmed' || row.job_stage !== answers[action].stage ||
+            row.start_requested !== 0) return;
+        if (action === 'confirm_complete' && row.earnings_credited !== 1) return;
+        if (action === 'confirm_start' && (!Number.isSafeInteger(row.started_at_ms) || Number(row.started_at_ms) <= 0)) return;
+        pending.current.delete(id);
+      }
+      if (action === 'confirm_start') {
+        const now = demo ? timestamp() : Number(row?.started_at_ms);
         update(
           id,
           { stage: 'inProgress', startRequested: false, startedAt: now },
           createMessage('system', t('Job started ▪ {time}', { time: formatClock(now) })),
         );
-        if (isDemoMode() && !isLiveBooking(id)) later(() => workerFinishes(id), DEMO_WORK_MS);
-      },
-      /** "Not yet": the worker waits and can ask again. No new time is agreed here. */
-      refuseStart: (id: string) => {
-        if (!read(id)?.job.startRequested) return;
-        update(
-          id,
-          { startRequested: false },
-          createMessage('customer', t('Not yet, please wait a little.')),
-        );
-        if (isLiveBooking(id)) bookingsApi.refuseStart(id).catch(() => {});
-        else if (isDemoMode()) later(() => workerAsksToStart(id), DEMO_ASK_AGAIN_MS);
-      },
-      /** Completes the job and closes its chat. */
-      confirmCompletion: (id: string) => {
-        const booking = read(id);
-        if (booking?.job.stage !== 'completionRequested') return;
-        bookingsApi.confirmComplete(id).catch(() => {});
+        if (demo) later(() => workerFinishes(id), DEMO_WORK_MS);
+      } else if (action === 'refuse_start') {
+        update(id, { startRequested: false }, createMessage('customer', t('Not yet, please wait a little.')));
+        if (demo) later(() => workerAsksToStart(id), DEMO_ASK_AGAIN_MS);
+      } else {
         update(
           id,
           { stage: 'completed' },
-          createMessage(
-            'system',
-            t('Job completed ▪ {duration}', { duration: formatDuration(jobSeconds(booking.job)) }),
-          ),
+          createMessage('system', t('Job completed ▪ {duration}', { duration: formatDuration(jobSeconds(booking.job)) })),
         );
+      }
+    };
+
+    const answer = async (id: string, action: JobAnswer) => {
+      if (!awaiting(read(id), action) || pending.current.has(id)) return;
+      if (!isLiveBooking(id)) {
+        if (isDemoMode()) applyAnswer(id, action);
+        return;
+      }
+      const request = answers[action].send(id);
+      pending.current.set(id, request);
+      const row = await request.catch(() => null);
+      // A socket acknowledgement may already have cleared this particular request.
+      if (pending.current.get(id) !== request) return;
+      pending.current.delete(id);
+      if (row) applyAnswer(id, action, row);
+    };
+
+    return {
+      /** Call this once a booking is confirmed. */
+      beginJob: (id: string) => {
+        if (isDemoMode() && !isLiveBooking(id)) later(() => workerDeparts(id), DEMO_DEPART_MS);
       },
+      confirmStart: (id: string) => answer(id, 'confirm_start'),
+      refuseStart: (id: string) => answer(id, 'refuse_start'),
+      confirmCompletion: (id: string) => answer(id, 'confirm_complete'),
       /** Saves the rating on the server, which updates the worker's rating. */
       rateWorker: (id: string, rating: number) => {
         const booking = read(id);
@@ -144,10 +177,17 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
         update(id, { rating });
         bookingsApi.rate(id, rating).catch(() => update(id, { rating: null }));
       },
-      /** A real job step from the worker's phone. */
+      /** A worker step or a server-confirmed customer answer. */
       applyJobEvent: (serverEvent: ServerEvent) => {
+        if (serverEvent.actor === 'customer') {
+          const { event, payload } = serverEvent;
+          if (event !== 'confirm_start' && event !== 'refuse_start' && event !== 'confirm_complete') return;
+          const localId = getLocalBookingId(String(payload?.id ?? ''));
+          if (localId) applyAnswer(localId, event, payload);
+          return;
+        }
         const id = getLocalBookingId(String(serverEvent.payload?.bookingId ?? ''));
-        if (!id || !read(id)) return;
+        if (!id || read(id)?.status !== 'confirmed') return;
         switch (serverEvent.event) {
           case 'departed':
             workerDeparts(id);
@@ -160,7 +200,7 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
             workerAsksToStart(id);
             return;
           case 'request_completion':
-            workerFinishes(id);
+            workerFinishes(id, Number(serverEvent.payload?.finishedAt) || timestamp());
             return;
           default:
             return;
@@ -170,18 +210,17 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
       applyWorkerLocation: (serverEvent: ServerEvent) => {
         const id = getLocalBookingId(String(serverEvent.payload?.bookingId ?? ''));
         const booking = id ? read(id) : undefined;
-        if (!id || !booking) return;
-        const latitude = Number(serverEvent.payload?.latitude);
-        const longitude = Number(serverEvent.payload?.longitude);
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
-        const home = getCustomerCoords();
+        if (!id || booking?.status !== 'confirmed') return;
+        const point = coordinates(serverEvent.payload?.latitude, serverEvent.payload?.longitude);
+        if (!point) return;
+        const site = booking.search.coords;
         let { tripProgress, tripStartKm } = booking.job;
-        if (home) {
-          const km = haversineKm(latitude, longitude, home.latitude, home.longitude);
+        if (site) {
+          const km = haversineKm(point.latitude, point.longitude, site.latitude, site.longitude);
           if (tripStartKm === null || km > tripStartKm) tripStartKm = Math.max(km, 0.05);
           tripProgress = Math.min(Math.max(1 - km / tripStartKm, 0), 1) * 0.9;
         }
-        update(id, { workerLocation: { latitude, longitude }, tripProgress, tripStartKm });
+        update(id, { workerLocation: point, tripProgress, tripStartKm });
       },
     };
   }, [later, notify, patch, read]);

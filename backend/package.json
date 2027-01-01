@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx src/test_step1.ts && tsx src/test_step2.ts && tsx src/test_integration.ts && tsx src/test_customer_worker.ts && tsx src/test_audit_fixes.ts && tsx src/test_admin.ts"
+    "test": "tsx src/test_step1.ts && tsx src/test_step2.ts && tsx src/test_integration.ts && tsx src/test_customer_worker.ts && tsx src/test_audit_fixes.ts && tsx src/test_admin.ts && tsx src/test_push.ts && tsx src/test_calls.ts"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

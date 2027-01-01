@@ -24,6 +24,7 @@ export default function NoWorkersRoute() {
             const nearby = await workersApi.findNearby({
               category: search.category,
               location: search.location,
+              coords: search.coords,
               description: search.description,
             });
             update({ offers: nearby.map((n) => n.worker) });

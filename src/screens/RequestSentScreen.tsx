@@ -47,9 +47,11 @@ export function RequestSentScreen({ booking, onOpenResponse, onViewBookings, onH
         </AppText>
         <StatusBadge booking={booking} style={styles.badge} />
         <AppText style={styles.text}>
-          {responded
-            ? t('{name} has responded.', { name: firstName(worker) })
-            : t('We’ll notify you when {name} responds.', { name: firstName(worker) })}
+          {booking.cancelledByAdmin
+            ? t('Request ended')
+            : responded
+              ? t('{name} has responded.', { name: firstName(worker) })
+              : t('We’ll notify you when {name} responds.', { name: firstName(worker) })}
         </AppText>
 
         <Card style={styles.worker}>

@@ -22,6 +22,7 @@ type Props = {
   search: Search;
   /** From the customer's profile. */
   savedAddress: string;
+  savedCoords?: Search['coords'];
   onChange: (changes: Partial<Search>) => void;
   onBack: () => void;
   onSearch: () => void;
@@ -33,10 +34,12 @@ const MIN_DESCRIPTION = 4;
 const MAX_DESCRIPTION = 300;
 
 /** What, where and when: the form before a search. */
-export function SetupScreen({ search, savedAddress, onChange, onBack, onSearch }: Props) {
+export function SetupScreen({ search, savedAddress, savedCoords, onChange, onBack, onSearch }: Props) {
   const insets = useSafeAreaInsets();
   const [picker, setPicker] = useState<Picker | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const saved = search.location === savedAddress &&
+    search.coords?.latitude === savedCoords?.latitude && search.coords?.longitude === savedCoords?.longitude;
   const urgent = search.type === 'urgent';
   const close = () => setPicker(null);
 
@@ -171,18 +174,18 @@ export function SetupScreen({ search, savedAddress, onChange, onBack, onSearch }
           icon="map-marker"
           title={t('Use my saved location')}
           subtitle={savedAddress}
-          selected={search.location === savedAddress}
-          onPress={() => choose({ location: savedAddress })}
+          selected={saved}
+          onPress={() => choose({ location: savedAddress, coords: savedCoords })}
         />
         <ChoiceRow
           icon="map-marker-outline"
           title={t('Choose a different location')}
           subtitle={
-            search.location === savedAddress
+            saved
               ? t('Pick it on the map')
               : t('Now: {location}', { location: search.location })
           }
-          selected={search.location !== savedAddress}
+          selected={!saved}
           onPress={() => setPicker('map')}
         />
       </BottomSheet>
@@ -214,8 +217,9 @@ export function SetupScreen({ search, savedAddress, onChange, onBack, onSearch }
       {picker === 'map' ? (
         <LocationPicker
           location={search.location}
+          coords={search.coords}
           onClose={close}
-          onConfirm={(location) => choose({ location })}
+          onConfirm={(location, coords) => choose({ location, coords })}
         />
       ) : null}
     </View>

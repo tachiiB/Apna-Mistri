@@ -15,6 +15,7 @@ type AuthState = {
   /** The saved session is still being checked. */
   restoring: boolean;
   signedIn: boolean;
+  accessToken: string | null;
   /**
    * The customer was logged out without asking for it. Kept until they log in again or leave Login:
    * the root layout opens Login for it.
@@ -124,7 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearExpired = useCallback(() => setExpired(false), []);
 
   const value = useMemo<AuthState>(
-    () => ({ restoring, signedIn: session !== null, expired, clearExpired, login, logout }),
+    () => ({ restoring, signedIn: session !== null, accessToken: session?.accessToken ?? null, expired, clearExpired, login, logout }),
     [restoring, session, expired, clearExpired, login, logout],
   );
   return <AuthContext value={value}>{children}</AuthContext>;

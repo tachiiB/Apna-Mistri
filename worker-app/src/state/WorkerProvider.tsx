@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { t } from '../i18n';
@@ -24,8 +24,8 @@ import {
 import type { SupportQuery } from '../data/support';
 import { isDemoMode } from '../services/apiConfig';
 import { connectLiveEvents, type ServerEvent } from '../services/liveEvents';
-import { workerApi } from '../services/workerApi';
-import { nextId } from './messages';
+import { mapProfile, workerApi } from '../services/workerApi';
+import { dedupe, loadNotifications, saveNotifications } from '../services/notificationStore';
 import { useEarnings } from './useEarnings';
 import { DEFAULT_SESSION, useJobFlow } from './useJobFlow';
 import { useRequestFlow, type NewNotification } from './useRequestFlow';
@@ -100,8 +100,10 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     demo ? sampleNotifications : [],
   );
   const [alertId, setAlertId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(demo ? 'demo' : null);
+  const [hydratedFor, setHydratedFor] = useState<string | null>(null);
   const [profile, setProfile] = useState<Omit<WorkerProfile, 'jobCount'> & { jobCount?: number }>(
-    sampleProfile,
+    () => demo ? sampleProfile : mapProfile({}),
   );
   const [availability, setAvailability] = useState(sampleAvailability);
   const [online, setOnlineState] = useState(false);
@@ -109,7 +111,6 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
   const [serverBookings, setServerBookings] = useState<Booking[]>(demo ? sampleBookings : []);
   const requestsRef = useRef(requests);
   useEffect(() => { requestsRef.current = requests; }, [requests]);
-  const profileCoordsRef = useRef<{ latitude: number; longitude: number } | null>(null);
   const knownRequestIds = useRef<Set<string> | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -117,7 +118,9 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     const request = requestsRef.current.find(({ id }) => id === item.targetId);
     const added: AppNotification = {
       ...item,
-      id: nextId('notification'),
+      id: item.targetId.startsWith('admin-notice-')
+        ? item.targetId
+        : `n-${item.targetId}|${item.kind}|${item.title}`,
       bookingType: isSupportKind(item.kind)
         ? null
         : bookingTypeOf(request ? request.slot !== null : true),
@@ -125,7 +128,7 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
       time: 'Just now',
       unread: true,
     };
-    setNotifications((items) => [added, ...items]);
+    setNotifications((items) => dedupe([added, ...items]));
     setAlertId(added.id);
   }, []);
   const dismissAlert = useCallback(() => setAlertId(null), []);
@@ -141,6 +144,18 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
 
   const { earnings, recordPayment, setMonthlyGoal, refreshEarnings } = useEarnings();
 
+  useEffect(() => {
+    if (!accountId || hydratedFor === accountId) return;
+    const saved = loadNotifications<AppNotification>('worker', accountId);
+    // Hydration from on-device storage.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNotifications((items) => dedupe([...items.filter((i) => !saved.some((s) => s.id === i.id)), ...saved]));
+    setHydratedFor(accountId);
+  }, [accountId, hydratedFor]);
+  useEffect(() => {
+    if (accountId && hydratedFor === accountId) saveNotifications('worker', accountId, notifications);
+  }, [accountId, hydratedFor, notifications]);
+
   const refreshRef = useRef<() => void>(() => {});
   const scheduleRefresh = useCallback(() => {
     if (demo) return;
@@ -154,7 +169,6 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     notify,
     recordPayment,
     scheduleRefresh,
-    () => profileCoordsRef.current,
   );
   const { queries, supportActions, replaceQueries, patchQuery } = useSupportFlow(
     notify,
@@ -179,12 +193,12 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
 
     if (profileResult.status === 'fulfilled') {
       const data = profileResult.value;
-      if (data.name) setProfile(data);
+      if (data.id && data.name.trim()) {
+        setAccountId(data.id);
+        setProfile(data);
+      }
       if (data.availability) setAvailability(data.availability);
       if (data.online !== undefined) setOnlineState(data.online);
-      if (data.latitude !== undefined && data.longitude !== undefined) {
-        profileCoordsRef.current = { latitude: data.latitude, longitude: data.longitude };
-      }
     }
 
     const nextRequests: BookingRequest[] = [];
@@ -204,7 +218,11 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     if (bookResult.status === 'fulfilled') {
       for (const { booking, session, requestSession } of bookResult.value) {
         nextBookings.push(booking);
-        nextJobs[booking.id] = { ...session, sent: jobsRef.current[booking.id]?.sent ?? [] };
+        const current = jobsRef.current[booking.id];
+        nextJobs[booking.id] = {
+          ...session, sent: current?.sent ?? [],
+          workerLocation: current?.workerLocation ?? session.workerLocation,
+        };
         if (!nextSessions[booking.id]) {
           nextSessions[booking.id] = {
             ...requestSession,
@@ -317,12 +335,22 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
   ]);
   useEffect(() => { refreshRef.current = () => void refresh(); }, [refresh]);
 
+  const onAdminNotice = useEffectEvent(({ payload }: ServerEvent) => {
+    const { id, title, body } = payload ?? {};
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 ||
+        typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) return;
+    const targetId = 'admin-notice-' + id;
+    if (notifications.some(item => item.targetId === targetId)) return;
+    notify({ kind: 'supportMessage', title, lines: [{ text: body }], action: t('Notifications'), targetId });
+  });
+
   useEffect(() => {
     if (demo) return;
     // Initial server sync; state updates land after the network replies.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
     const onEvent = (event: ServerEvent) => {
+      if (event.type === 'notification' && event.actor === 'admin') return onAdminNotice(event);
       if (
         event.type === 'booking:update' ||
         event.type === 'booking:created' ||
@@ -351,7 +379,11 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
         scheduleRefresh();
       }
     };
-    return connectLiveEvents(onEvent, scheduleRefresh);
+    const disconnect = connectLiveEvents(onEvent, scheduleRefresh);
+    return () => {
+      disconnect();
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    };
   }, [demo, notify, refresh, scheduleRefresh]);
 
   const schedule = useMemo(() => {
@@ -407,10 +439,11 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
 
   const saveProfile = useCallback(
     (next: WorkerProfile) => {
+      if (!accountId) return;
       setProfile(next);
       if (!demo) workerApi.saveProfile(next).catch(() => scheduleRefresh());
     },
-    [demo, scheduleRefresh],
+    [accountId, demo, scheduleRefresh],
   );
   const saveAvailability = useCallback(
     (next: Availability) => {

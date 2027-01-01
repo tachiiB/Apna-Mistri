@@ -6,14 +6,21 @@ import { estimateFairPrice } from '../priceModel.js';
 import { WsHub } from '../ws.js';
 import {
   CATEGORIES,
+  confirmScheduledTime,
+  parseClock,
   MAX_MISSED_REPLIES,
   validPrice,
+  validCoordinates,
   NEW_TIME_LIMIT_MS,
   getBooking,
   notifyUrgentWorkers,
   pushBooking,
   type BookingRow,
 } from '../bookingShared.js';
+
+// Keep the customer list and live assignment snapshots on the same worker projection.
+export const BOOKING_WORKER_FIELDS = `w.name AS worker_name, w.area AS worker_area, w.rating AS worker_rating,
+  w.phone AS worker_phone, w.jobs AS worker_jobs, w.years_experience AS worker_years, w.offer_pkr AS worker_base_offer`;
 
 /**
  * Customer booking actions only. Worker actions live in routes/worker.ts
@@ -33,8 +40,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   router.get('/', (req: AuthedRequest, res) => {
     const rows = db
       .prepare(
-        `SELECT b.*, w.name AS worker_name, w.area AS worker_area, w.rating AS worker_rating, w.phone AS worker_phone,
-                w.jobs AS worker_jobs, w.years_experience AS worker_years, w.offer_pkr AS worker_base_offer,
+        `SELECT b.*, ${BOOKING_WORKER_FIELDS},
                 (SELECT stars FROM ratings r WHERE r.booking_id = b.id) AS rating_stars
          FROM bookings b
          LEFT JOIN workers w ON w.id = b.worker_id
@@ -89,6 +95,11 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: 'Missing required booking fields.' });
       return;
     }
+    const hasPin = latitude !== undefined || longitude !== undefined;
+    if (hasPin && !validCoordinates(latitude, longitude)) {
+      res.status(400).json({ error: 'Valid latitude and longitude are required' });
+      return;
+    }
     if (!CATEGORIES.includes(category)) {
       res.status(400).json({ error: 'Unknown service category.' });
       return;
@@ -119,9 +130,9 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
     try {
       db.prepare(
         `INSERT INTO bookings (
-           id, customer_id, worker_id, preferred_worker_id, category, mode, location, latitude, longitude,
+           id, customer_id, worker_id, preferred_worker_id, category, mode, location, latitude, longitude, has_pin,
            slot_day, slot_from, slot_to, description, status, job_stage, fair_estimate_pkr, idempotency_key, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`,
       ).run(
         id,
         req.customerId!,
@@ -132,6 +143,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
         location,
         latitude ?? 31.512,
         longitude ?? 74.352,
+        Number(hasPin),
         slotDay,
         slotFrom,
         slotTo,
@@ -203,7 +215,28 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if ((bk.status !== 'waiting' && bk.status !== 'negotiating') || !bk.worker_offer_pkr) {
+    // Older clients omit mode for urgent bookings.
+    const expected = req.body?.expected;
+    if (expected !== undefined) {
+      if (bk.mode !== (expected?.mode ?? 'urgent') || bk.worker_id !== expected?.workerId || !validPrice(expected?.pricePkr)) {
+        res.status(409).json({ error: 'Booking no longer matches this request.' });
+        return;
+      }
+      // The worker may have accepted the counter, or the first acknowledgement was lost.
+      const accepted = bk.mode === 'urgent' ? bk.status === 'confirmed' : bk.status === 'timePending';
+      if (accepted && bk.agreed_price_pkr === expected.pricePkr && bk.job_stage !== 'completed') {
+        res.json(bk);
+        return;
+      }
+      if (bk.status !== 'negotiating' || bk.last_offer_from !== 'worker' || bk.worker_offer_pkr !== expected.pricePkr) {
+        const current = bk.status === 'negotiating' && bk.last_offer_from === 'worker';
+        res.status(409).json({ error: 'Offer unavailable or changed.', status: bk.status,
+          workerOfferPkr: current ? bk.worker_offer_pkr : null });
+        return;
+      }
+    }
+    if ((bk.status !== 'waiting' && bk.status !== 'negotiating') || !validPrice(bk.worker_offer_pkr) ||
+        (bk.mode === 'scheduled' && bk.last_offer_from !== 'worker')) {
       res.status(409).json({ error: 'No worker offer to accept.' });
       return;
     }
@@ -247,8 +280,13 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: slotError });
       return;
     }
-    // Deadline is for the worker to answer; the customer's own 2-minute
-    // countdown starts on refuse-time, not here.
+    // A response from a previous countdown cannot consume a newer one.
+    if ((req.body.deadline !== undefined && req.body.deadline !== bk.deadline_at) ||
+        (typeof bk.deadline_at === 'number' && bk.deadline_at <= Date.now()) ||
+        (bk.proposed_by == null && Number(bk.time_attempt) > 0)) {
+      res.status(409).json({ error: 'This time window is no longer active.' });
+      return;
+    }
     db.prepare(
       `UPDATE bookings SET proposed_day = ?, proposed_from = ?, proposed_to = ?, proposed_by = 'customer', status = 'timePending', deadline_at = NULL WHERE id = ?`,
     ).run(day, from, to, String(req.params.id));
@@ -274,7 +312,12 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(409).json({ error: 'The deadline has not run out yet.', deadline_at: deadline });
       return;
     }
-    res.json(reportMissed(db, hub, bk));
+    const updated = reportMissed(db, hub, bk.id, deadline);
+    if (!updated) {
+      res.status(409).json({ error: 'No running deadline on this booking.' });
+      return;
+    }
+    res.json(updated);
   });
 
   // Customer answers "Not yet" to the worker's time: 2-minute countdown to propose another
@@ -284,11 +327,11 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(409).json({ error: 'No worker time to refuse.' });
       return;
     }
-    if (false) {
-      res.status(404).json({ error: 'Booking not found' });
+    if (bkR.deadline_at != null) {
+      res.json(bkR);
       return;
     }
-    db.prepare(`UPDATE bookings SET not_yet_count = not_yet_count + 1, deadline_at = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE bookings SET not_yet_count = not_yet_count + 1, time_attempt = 1, deadline_at = ? WHERE id = ?`).run(
       Date.now() + NEW_TIME_LIMIT_MS,
       String(req.params.id),
     );
@@ -300,25 +343,34 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   // Customer accepts proposed time -> confirmed
   router.post('/:id/accept-time', (req: AuthedRequest, res) => {
     const bkA = ownBooking(req);
-    if (!bkA || bkA.status !== 'timePending' || !bkA.agreed_price_pkr) {
+    const expected = req.body?.expected;
+    if (bkA && expected !== undefined) {
+      if (bkA.mode !== 'scheduled' || bkA.worker_id !== expected?.workerId ||
+          !validPrice(expected?.pricePkr) || bkA.agreed_price_pkr !== expected.pricePkr) {
+        res.status(409).json({ error: 'Booking no longer matches this request.' });
+        return;
+      }
+      // Retry after a lost acknowledgement must not send a second confirmation.
+      if (bkA.status === 'confirmed' && bkA.job_stage !== 'completed' && bkA.slot_day === expected.day &&
+          bkA.slot_from === expected.from && bkA.slot_to === expected.to) {
+        res.json(bkA);
+        return;
+      }
+      if (bkA.proposed_day !== expected.day || bkA.proposed_from !== expected.from || bkA.proposed_to !== expected.to) {
+        res.status(409).json({ error: 'Proposed time changed.' });
+        return;
+      }
+    }
+    if (!bkA || bkA.status !== 'timePending' || !bkA.agreed_price_pkr ||
+        bkA.proposed_by !== 'worker' || bkA.deadline_at != null ||
+        !bkA.proposed_day || !bkA.proposed_from || !bkA.proposed_to) {
       res.status(409).json({ error: 'Agree the price and a proposed time before confirming.' });
       return;
     }
-    if (false) {
-      res.status(404).json({ error: 'Booking not found' });
+    if (!confirmScheduledTime(db, bkA)) {
+      res.status(409).json({ error: 'The proposed time is no longer available.' });
       return;
     }
-    db.prepare(
-      `UPDATE bookings
-       SET status = 'confirmed',
-           job_stage = 'confirmed',
-           agreed_price_pkr = COALESCE(agreed_price_pkr, customer_offer_pkr, worker_offer_pkr),
-           slot_day = COALESCE(proposed_day, slot_day),
-           slot_from = COALESCE(proposed_from, slot_from),
-           slot_to = COALESCE(proposed_to, slot_to),
-           deadline_at = NULL
-       WHERE id = ?`,
-    ).run(String(req.params.id));
     const updated = getBooking(db, String(req.params.id))!;
     pushBooking(hub, updated, 'accept_time', 'customer');
     res.json(updated);
@@ -355,11 +407,14 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if (bk.status !== 'confirmed' || !bk.start_requested) {
+    const started = db.prepare(
+      `UPDATE bookings SET job_stage = 'inProgress', start_requested = 0, started_at_ms = COALESCE(started_at_ms, ?)
+       WHERE id = ? AND status = 'confirmed' AND job_stage = 'arrived' AND start_requested = 1`,
+    ).run(Date.now(), bk.id);
+    if (!started.changes) {
       res.status(409).json({ error: 'The worker has not asked to start yet.' });
       return;
     }
-    db.prepare(`UPDATE bookings SET job_stage = 'inProgress', start_requested = 0, started_at_ms = COALESCE(started_at_ms, ?) WHERE id = ?`).run(Date.now(), bk.id);
     const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'confirm_start', 'customer', 'job:event', {
       bookingId: bk.id,
@@ -372,11 +427,13 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   // Customer answers "Not yet" to a start request: worker is told, can re-ask.
   router.post('/:id/refuse-start', (req: AuthedRequest, res) => {
     const bk = ownBooking(req);
-    if (!bk || bk.status !== 'confirmed' || !bk.start_requested) {
+    if (!bk || !db.prepare(
+      `UPDATE bookings SET start_requested = 0
+       WHERE id = ? AND status = 'confirmed' AND job_stage = 'arrived' AND start_requested = 1`,
+    ).run(bk.id).changes) {
       res.status(409).json({ error: 'No start request to refuse.' });
       return;
     }
-    db.prepare(`UPDATE bookings SET start_requested = 0, job_stage = 'arrived' WHERE id = ?`).run(bk.id);
     const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'refuse_start', 'customer', 'job:event', { bookingId: bk.id, stage: 'arrived' });
     pushBooking(hub, updated, 'refuse_start', 'customer');
@@ -391,20 +448,33 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    if (bk.job_stage !== 'completionRequested' && bk.job_stage !== 'completed') {
-      res.status(409).json({ error: 'The worker has not asked for completion yet.' });
+    // Commit the credit and job count together, before publishing either event.
+    db.exec('BEGIN IMMEDIATE');
+    let updated: BookingRow;
+    let completed: boolean;
+    try {
+      const done = db.prepare(
+        `UPDATE bookings SET job_stage = 'completed', earnings_credited = 1,
+           completed_at = COALESCE(completed_at, ?), completed_at_ms = COALESCE(completed_at_ms, ?)
+         WHERE id = ? AND status = 'confirmed' AND job_stage = 'completionRequested' AND worker_id IS NOT NULL`,
+      ).run(new Date().toISOString(), Date.now(), bk.id);
+      completed = done.changes > 0;
+      updated = getBooking(db, bk.id)!;
+      if (completed) {
+        const worker = db.prepare('UPDATE workers SET jobs = jobs + 1 WHERE id = ?').run(updated.worker_id);
+        if (!worker.changes) throw new Error('Missing worker');
+      }
+      db.exec('COMMIT');
+    } catch {
+      db.exec('ROLLBACK');
+      res.status(500).json({ error: 'Could not confirm completion.' });
       return;
     }
-    const done = db.prepare(
-      `UPDATE bookings SET job_stage = 'completed', earnings_credited = 1,
-           completed_at = COALESCE(completed_at, ?), completed_at_ms = COALESCE(completed_at_ms, ?)
-       WHERE id = ? AND job_stage != 'completed'`,
-    ).run(new Date().toISOString(), Date.now(), bk.id);
-    if (done.changes > 0 && bk.worker_id) {
-      // Job count comes from completions, exactly once (not from ratings).
-      db.prepare('UPDATE workers SET jobs = jobs + 1 WHERE id = ?').run(bk.worker_id);
+    if (!completed) {
+      if (updated.status === 'confirmed' && updated.job_stage === 'completed') res.json(updated);
+      else res.status(409).json({ error: 'The worker has not asked for completion yet.' });
+      return;
     }
-    const updated = getBooking(db, bk.id)!;
     pushBooking(hub, updated, 'confirm_complete', 'customer', 'job:event', {
       bookingId: bk.id,
       stage: 'completed',
@@ -484,29 +554,29 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   return router;
 }
 
-function reportMissed(db: DatabaseSync, hub: WsHub, bk: BookingRow): BookingRow {
-  const nextMissed = Number(bk.missed_replies || 0) + 1;
-  const nextStatus = nextMissed >= MAX_MISSED_REPLIES ? 'ended' : 'timePending';
-  db.prepare(`UPDATE bookings SET missed_replies = ?, status = ?, deadline_at = ? WHERE id = ?`).run(
-    nextMissed,
-    nextStatus,
-    nextStatus === 'ended' ? null : Date.now() + NEW_TIME_LIMIT_MS,
-    bk.id,
-  );
-  const updated = getBooking(db, bk.id)!;
-  pushBooking(hub, updated, 'missed_time', 'customer');
+// Consume one specific countdown once, even if a phone also reports the miss.
+// The worker may ask again. Only a new refusal opens another countdown.
+function reportMissed(db: DatabaseSync, hub: WsHub, id: string, deadline: number) {
+  const updated = db.prepare(
+    `UPDATE bookings SET missed_replies = missed_replies + 1,
+       status = CASE WHEN missed_replies + 1 >= ? THEN 'ended' ELSE 'timePending' END,
+       proposed_by = NULL, deadline_at = NULL, time_attempt = MAX(1, time_attempt)
+     WHERE id = ? AND status = 'timePending' AND deadline_at = ? RETURNING *`,
+  ).get(MAX_MISSED_REPLIES, id, deadline) as BookingRow | undefined;
+  if (updated) pushBooking(hub, updated, 'missed_time', 'customer');
   return updated;
+}
+
+export function expireTimeHolds(db: DatabaseSync, hub: WsHub) {
+  const due = db.prepare(
+    `SELECT id, deadline_at FROM bookings WHERE status = 'timePending' AND mode = 'scheduled'
+       AND deadline_at <= ? ORDER BY deadline_at LIMIT 100`,
+  ).all(Date.now()) as Array<{ id: string; deadline_at: number }>;
+  for (const booking of due) reportMissed(db, hub, booking.id, booking.deadline_at);
 }
 
 const WEEKDAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-export function parseClock(t: string): number | null {
-  const m = /^\s*(\d{1,2}):(\d{2})\s*(AM|PM)\s*$/i.exec(t || '');
-  if (!m) return null;
-  const h = Number(m[1]), min = Number(m[2]);
-  if (h < 1 || h > 12 || min > 59) return null;
-  return ((h % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + min;
-}
 /** Scheduled slots: today..+6 days, 6 AM-10 PM, from<to. Urgent: Today/Tomorrow windows. */
 export function validateSlot(day: string, from: string, to: string, urgent: boolean): string | null {
   const f = parseClock(from), t = parseClock(to);

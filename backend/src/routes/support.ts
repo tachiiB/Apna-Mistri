@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import { AuthedRequest, requireAuth } from './auth.js';
 import { WsHub } from '../ws.js';
+import { isValidPhoto } from './bookings.js';
 
 export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
   const router = Router();
@@ -91,6 +92,10 @@ export function createSupportRouter(db: DatabaseSync, hub: WsHub): Router {
     }
     if (!text?.trim() && !photoUrl) {
       res.status(400).json({ error: 'text or photoUrl is required' });
+      return;
+    }
+    if (photoUrl != null && (typeof photoUrl !== 'string' || (photoUrl && !isValidPhoto(photoUrl)))) {
+      res.status(400).json({ error: 'Invalid support photo.' });
       return;
     }
     const cur = db

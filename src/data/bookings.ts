@@ -58,6 +58,9 @@ export type NewBooking = {
 
 export type Booking = Omit<NewBooking, 'status'> & {
   id: string;
+  /** Original scheduled request ID, for alerts saved before the server ID was known. */
+  originalRequestId?: string;
+  cancelledByAdmin?: boolean;
   status: BookingStatus;
   /** The latest price. The other side has to answer it. */
   offer: PriceOffer | null;

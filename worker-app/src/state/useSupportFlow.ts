@@ -92,15 +92,21 @@ export function useSupportFlow(
         }
         return id;
       },
-      sendSupportMessage: (id: string, text: string, image?: ChatImage) => {
+      sendSupportMessage: async (id: string, text: string, image?: ChatImage) => {
         const query = read(id);
-        if (query?.status !== 'accepted') return;
-        const isFirst = !query.messages.some(({ from }) => from === 'worker');
-        patch(id, { messages: [...query.messages, createMessage('worker', text, { image })] });
+        if (query?.status !== 'accepted' || query.readOnly || (!text.trim() && !image)) return;
         if (!demo) {
-          workerApi.sendSupportMessage(id, text, image?.uri).then(onServerChange, onServerChange);
+          // The socket can refresh history before the HTTP acknowledgement arrives.
+          const saved = await workerApi.sendSupportMessage(id, text, image?.uri).catch(() => null);
+          const current = read(id);
+          if (saved && current && !current.messages.some(m => m.id === saved.id)) {
+            patch(id, { messages: [...current.messages, saved] });
+          }
+          onServerChange();
           return;
         }
+        const isFirst = !query.messages.some(({ from }) => from === 'worker');
+        patch(id, { messages: [...query.messages, createMessage('worker', text, { image })] });
         // The demo admin answers once.
         if (!isFirst) return;
         later(() => {

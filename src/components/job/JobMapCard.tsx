@@ -1,3 +1,5 @@
+import { JobMap } from '@apna-mistri/job-map';
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import { memo, useState } from 'react';
 import { Image, Modal, Pressable, View, type ImageSourcePropType } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -235,13 +237,13 @@ function TripMap({ shape, progress, moving, workerAvatar, location }: TripMapPro
   );
 }
 
-type Props = { job: Job; worker: Worker; location: string };
+type Props = { job: Job; worker: Worker; location: string; destination?: Coordinates };
 
 /**
  * Where the worker is: live on the way, then at the door, and a low strip once the work has
  * started. Opens full screen when tapped.
  */
-export function JobMapCard({ job, worker, location }: Props) {
+export function JobMapCard({ job, worker, location, destination }: Props) {
   const insets = useSafeAreaInsets();
   const [expanded, setExpanded] = useState(false);
   const progress = useTripProgress(job);
@@ -260,7 +262,11 @@ export function JobMapCard({ job, worker, location }: Props) {
   ) : (
     <MdIcon name="map-marker" size={16} color={colors.green} />
   );
-  const map = { progress, moving, workerAvatar: worker.avatar, location };
+  const map = (shape: TripMapProps['shape']) => {
+    const fallback = <TripMap shape={shape} progress={progress} moving={moving} workerAvatar={worker.avatar} location={location} />;
+    if (isDemoMode()) return fallback;
+    return <JobMap destination={destination} worker={moving ? job.workerLocation : null}>{fallback}</JobMap>;
+  };
 
   return (
     <>
@@ -280,8 +286,8 @@ export function JobMapCard({ job, worker, location }: Props) {
           </AppText>
           <ExpandIcon size={13.6} />
         </View>
-        <View style={[styles.map, started && styles.strip]}>
-          <TripMap shape={started ? 'strip' : 'card'} {...map} />
+        <View pointerEvents="none" style={[styles.map, started && styles.strip]}>
+          {map(started ? 'strip' : 'card')}
         </View>
       </Pressable>
 
@@ -293,7 +299,7 @@ export function JobMapCard({ job, worker, location }: Props) {
         onRequestClose={close}
       >
         <View style={styles.fullScreen}>
-          <TripMap shape="full" {...map} />
+          {map('full')}
           <View style={[styles.bar, { marginTop: insets.top + scale(8) }]}>
             {icon}
             <View style={styles.barText}>

@@ -70,7 +70,7 @@ export function SupportChatScreen({ query, onBack, onSend }: Props) {
             />
           ))}
         </ScrollView>
-        <ChatComposer placeholder={t('Message Admin Support…')} onSend={onSend} />
+        <ChatComposer readOnly={query.readOnly} placeholder={t('Message Admin Support…')} onSend={onSend} />
       </KeyboardAvoidingView>
     </View>
   );

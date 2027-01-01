@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from './apiConfig';
+import { getApiBaseUrl, isDemoMode } from './apiConfig';
 import { readSession } from './auth/sessionStore';
 
 export type ServerEvent = {
@@ -18,6 +18,7 @@ export function connectLiveEvents(
   onEvent: (event: ServerEvent) => void,
   onReconnect?: () => void,
 ): () => void {
+  if (isDemoMode()) return () => {};
   let stopped = false;
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;

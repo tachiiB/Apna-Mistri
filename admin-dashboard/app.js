@@ -45,6 +45,8 @@ let supportAudience = '';
 let supportFilter = 'open';
 let supportConversations = [];
 let supportThread = null;
+let supportTimer;
+let supportRequest;
 let supportSelectedId = '';
 let supportActiveCount = 0;
 let recordFilters = { customers: 'all', services: 'all', payments: 'all', reviews: 'all', notifications: 'all' };
@@ -83,7 +85,7 @@ async function apiRequest(path, options) {
   } catch (error) {
     throw new Error('Could not reach the admin server. Check that the dashboard server is running.');
   }
-  if (response.status === 401 && currentAdmin) {
+  if (response.status === 401 && currentAdmin && !requestOptions.signal?.aborted) {
     currentAdmin = null;
     document.body.classList.remove('is-authenticated');
     renderLogin('Your session expired. Please sign in again.');
@@ -174,6 +176,11 @@ function mapComplaint(row) {
 }
 
 function renderLogin(errorMessage) {
+  ++loadGeneration;
+  stopSupportRefresh();
+  supportThread = null;
+  supportSelectedId = '';
+  supportConversations = [];
   document.body.classList.remove('is-authenticated');
   loginRoot.innerHTML = '<section class="login-card"><div class="login-brand"><span class="brand-mark" aria-hidden="true">' + icon('home') + '</span><span class="brand-copy"><strong>Apna Mistri Admin</strong><small>Work Today · Grow Tomorrow</small></span></div><h1>Administrator sign in</h1><p>Sign in with the administrator account configured for this dashboard.</p><form class="login-form" id="login-form"><label>Email address<input name="email" type="email" autocomplete="username" required maxlength="254"></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><p class="login-error" id="login-error" role="alert">' + escapeHtml(errorMessage || '') + '</p><button class="button button-primary" type="submit">Sign in</button></form><p class="login-security">Only authorized administrator accounts can access customer and worker records.</p></section>';
 }
@@ -213,6 +220,7 @@ function queryFor(view) {
 async function loadCurrentData(quiet) {
   if (!currentAdmin) return;
   const generation = ++loadGeneration;
+  stopSupportRefresh();
   const activeSearch = document.activeElement && document.activeElement.matches('[data-search-key]')
     ? { key: document.activeElement.dataset.searchKey, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
     : null;
@@ -252,9 +260,11 @@ async function loadCurrentData(quiet) {
       listMeta.support = results[0].meta;
       dashboardMetrics = results[1];
       supportActiveCount = Number(dashboardMetrics.openSupportChats || 0);
-      supportThread = supportSelectedId
+      const thread = supportSelectedId
         ? await apiData('/api/admin/support/conversations/' + encodeURIComponent(supportSelectedId))
         : null;
+      if (generation !== loadGeneration) return;
+      supportThread = thread;
       workers = [];
       bookings = [];
       complaints = [];
@@ -478,7 +488,11 @@ function supportConversationRow(conversation) {
 
 function supportMessageBubble(message) {
   const adminMessage = message.senderType === 'admin';
-  return '<div class="support-message-row ' + (adminMessage ? 'is-admin' : '') + '"><div class="support-message"><p>' + escapeHtml(message.body) + '</p><small>' + escapeHtml(adminMessage ? 'Admin' : message.senderName) + ' · ' + escapeHtml(new Date(String(message.createdAt).replace(' ', 'T') + (String(message.createdAt).endsWith('Z') ? '' : 'Z')).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</small></div></div>';
+  const photo = /^data:image\/(jpeg|png|webp);base64,/.test(message.photoUrl || '')
+    ? '<img src="' + escapeHtml(message.photoUrl) + '" alt="Support photo" loading="lazy" decoding="async">'
+    : '';
+  const body = message.body ? '<p>' + escapeHtml(message.body) + '</p>' : '';
+  return '<div class="support-message-row ' + (adminMessage ? 'is-admin' : '') + '"><div class="support-message">' + photo + body + '<small>' + escapeHtml(adminMessage ? 'Admin' : message.senderName) + ' · ' + escapeHtml(new Date(String(message.createdAt).replace(' ', 'T') + (String(message.createdAt).endsWith('Z') ? '' : 'Z')).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</small></div></div>';
 }
 
 function supportThreadPanel() {
@@ -529,20 +543,118 @@ function renderSupport() {
     + '<div class="support-layout">' + inbox + supportThreadPanel() + '</div>';
 }
 
+function stopSupportRefresh() {
+  clearTimeout(supportTimer);
+  if (supportRequest) supportRequest.abort();
+  supportRequest = null;
+}
+
+function nearSupportEnd(list) {
+  return list.scrollHeight - list.clientHeight - list.scrollTop <= 32;
+}
+
+function appendSupportMessages(thread, messages) {
+  const list = main.querySelector('.support-message-list');
+  const atEnd = nearSupportEnd(list);
+  if (!thread.messages.length) list.replaceChildren();
+  list.insertAdjacentHTML('beforeend', messages.map(supportMessageBubble).join(''));
+  thread.messages.push(...messages);
+  if (atEnd) list.scrollTop = list.scrollHeight;
+
+  const row = supportConversations.find(item => item.id === thread.id);
+  if (row) {
+    const last = messages[messages.length - 1];
+    row.lastMessage = last.body;
+    row.lastMessageAt = last.createdAt;
+    const selected = main.querySelector('.support-conversation.is-selected');
+    selected.querySelector('.support-preview').textContent = last.body || row.subject;
+    selected.querySelector('time').textContent = displayDate(last.createdAt);
+  }
+}
+
+// Keep one request in flight, scoped to this visible selection and its message IDs.
+function watchSupportThread(resume = false) {
+  stopSupportRefresh();
+  const thread = supportThread;
+  if (!currentAdmin || currentView !== 'support' || loading || document.hidden || !thread ||
+      thread.id !== supportSelectedId || thread.audience !== supportAudience) return;
+
+  const active = () => ['open', 'waiting'].includes(thread.status);
+  const path = '/api/admin/support/conversations/' + encodeURIComponent(thread.id);
+  const unread = message => message.senderType !== 'admin' && !message.readAt;
+  if (thread.needsRead === undefined) thread.needsRead = thread.messages.some(unread);
+  let delay = 2500;
+
+  async function refresh(fetchChanges) {
+    const request = new AbortController();
+    supportRequest = request;
+    const signal = request.signal;
+    const timeout = setTimeout(() => request.abort(), 12000);
+    let more = false;
+    try {
+      if (fetchChanges) {
+        const after = thread.messages.at(-1)?.id || 0;
+        const next = await apiData(path + '?after=' + after, { signal, cache: 'no-store' });
+        if (signal.aborted || document.hidden || next.id !== thread.id || next.audience !== thread.audience) return;
+        const fresh = next.messages.filter(message => message.id > after);
+        if (fresh.length) {
+          appendSupportMessages(thread, fresh);
+          thread.needsRead = thread.needsRead || fresh.some(unread);
+        }
+        more = next.more;
+        if (!more && thread.status !== next.status) {
+          thread.status = next.status;
+          if (active()) {
+            main.querySelector('.support-thread-header .status-badge').outerHTML = badge(thread.status);
+          } else {
+            const list = main.querySelector('.support-message-list');
+            const scrollTop = nearSupportEnd(list) ? list.scrollHeight : list.scrollTop;
+            main.querySelector('.support-thread').outerHTML = supportThreadPanel();
+            main.querySelector('.support-message-list').scrollTop = scrollTop;
+          }
+        }
+      }
+      if (thread.needsRead && currentAdmin.role !== 'support') {
+        await apiData(path + '/read', { method: 'POST', body: { through: thread.messages.at(-1).id }, signal });
+        if (signal.aborted) return;
+        thread.needsRead = false;
+        const row = supportConversations.find(item => item.id === thread.id);
+        if (row) row.unreadCount = 0;
+        main.querySelector('.support-conversation.is-selected .support-unread')?.remove();
+      }
+      delay = 2500;
+    } catch (error) {
+      if ([401, 403, 404].includes(error.status)) return;
+      more = false;
+      delay = Math.min(delay * 2, 30000);
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (supportRequest === request && active() && !document.hidden) {
+      supportTimer = setTimeout(() => refresh(true), more ? 0 : delay);
+    }
+  }
+  refresh(resume && active());
+}
+
+document.addEventListener('visibilitychange', () => watchSupportThread(true));
+window.addEventListener('pagehide', stopSupportRefresh);
+window.addEventListener('pageshow', event => { if (event.persisted) watchSupportThread(true); });
+
 async function selectSupportConversation(conversationId) {
+  const generation = ++loadGeneration;
+  stopSupportRefresh();
   supportSelectedId = conversationId;
+  supportThread = null;
   loading = true;
   renderApp();
   try {
-    await apiData('/api/admin/support/conversations/' + encodeURIComponent(conversationId) + '/read', { method: 'POST' });
-    supportThread = await apiData('/api/admin/support/conversations/' + encodeURIComponent(conversationId));
-    supportConversations = supportConversations.map(function (conversation) {
-      return conversation.id === conversationId ? Object.assign({}, conversation, { unreadCount: 0 }) : conversation;
-    });
+    const thread = await apiData('/api/admin/support/conversations/' + encodeURIComponent(conversationId));
+    if (generation === loadGeneration) supportThread = thread;
   } catch (error) {
-    supportThread = null;
-    showToast(error.message);
+    if (generation === loadGeneration) showToast(error.message);
   } finally {
+    if (generation !== loadGeneration) return;
     loading = false;
     renderApp();
   }
@@ -744,6 +856,15 @@ function renderApp() {
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
   updateNavCounts();
+  if (!loading && currentView === 'support' && supportThread) {
+    const list = main.querySelector('.support-message-list');
+    // A lazy photo can increase the height after its bubble has been appended.
+    let following = true;
+    list.addEventListener('scroll', () => { following = nearSupportEnd(list); });
+    list.addEventListener('load', () => { if (following) list.scrollTop = list.scrollHeight; }, true);
+    list.scrollTop = list.scrollHeight;
+    watchSupportThread();
+  }
 }
 
 function setView(view) {
@@ -930,15 +1051,15 @@ document.addEventListener('click', function (event) {
   const supportStatusAction = event.target.closest('[data-support-status]');
   if (supportStatusAction) {
     const conversationId = supportStatusAction.dataset.supportId;
+    const generation = loadGeneration;
     apiData('/api/admin/support/conversations/' + encodeURIComponent(conversationId), {
       method: 'PATCH',
       body: { status: supportStatusAction.dataset.supportStatus }
     }).then(function () {
+      if (generation !== loadGeneration) return;
       supportFilter = supportStatusAction.dataset.supportStatus;
       pageState.support = 1;
-      return loadCurrentData();
-    }).then(function () {
-      showToast('Support conversation updated.');
+      return loadCurrentData().then(function () { showToast('Support conversation updated.'); });
     }).catch(function (error) { showToast(error.message); });
     return;
   }
@@ -1114,15 +1235,15 @@ document.addEventListener('submit', function (event) {
     }
     const submit = form.querySelector('button[type="submit"]');
     submit.disabled = true;
+    const generation = loadGeneration;
     apiData('/api/admin/support/conversations/' + encodeURIComponent(form.dataset.supportReply) + '/messages', {
       method: 'POST',
       body: { body: message }
     }).then(function () {
+      if (generation !== loadGeneration) return;
       supportFilter = 'waiting';
       pageState.support = 1;
-      return loadCurrentData();
-    }).then(function () {
-      showToast('Reply sent.');
+      return loadCurrentData().then(function () { showToast('Reply sent.'); });
     }).catch(function (error) {
       submit.disabled = false;
       showToast(error.message);

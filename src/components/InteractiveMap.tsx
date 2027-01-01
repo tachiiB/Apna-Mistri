@@ -1,11 +1,12 @@
-import React, { useEffect, useRef } from 'react';
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
 const NativeWebView = WebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<WebView> }>;
 
 type Props = {
-  center?: { lat: number; lon: number } | null;
+  center?: Coordinates;
   onSelectCoord: (lat: number, lon: number) => void;
 };
 
@@ -68,6 +69,8 @@ const LEAFLET_HTML = `<!DOCTYPE html>
     });
 
     window.setMapCenter = function(lat, lon) {
+      // A tap already moved the pin. Keep the zoom and viewport in that case.
+      if (marker.getLatLng().equals([lat, lon])) return;
       map.setView([lat, lon], 15, { animate: true });
       movePin(lat, lon, false);
     };
@@ -78,11 +81,12 @@ const LEAFLET_HTML = `<!DOCTYPE html>
 export function InteractiveMap({ center, onSelectCoord }: Props) {
   const webRef = useRef<WebView>(null);
 
-  useEffect(() => {
+  const syncCenter = useCallback(() => {
     if (center && webRef.current) {
-      webRef.current.injectJavaScript(`window.setMapCenter && window.setMapCenter(${center.lat}, ${center.lon}); true;`);
+      webRef.current.injectJavaScript(`window.setMapCenter && window.setMapCenter(${center.latitude}, ${center.longitude}); true;`);
     }
   }, [center]);
+  useEffect(syncCenter, [syncCenter]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
     try {
@@ -101,6 +105,7 @@ export function InteractiveMap({ center, onSelectCoord }: Props) {
         ref={webRef}
         originWhitelist={['*']}
         source={{ html: LEAFLET_HTML }}
+        onLoad={syncCenter}
         onMessage={handleMessage}
         javaScriptEnabled
         domStorageEnabled

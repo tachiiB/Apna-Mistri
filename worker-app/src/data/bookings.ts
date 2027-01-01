@@ -123,6 +123,8 @@ export const bookingFromRequest = (
   date: fullDate(slot?.day ?? 'Today'),
   time: slot ? `${slot.from} – ${slot.to}` : 'Immediate',
   location: request.location,
+  latitude: request.latitude,
+  longitude: request.longitude,
   agreedPricePkr,
   autoBlocked: slot !== null,
   urgent: slot === null,

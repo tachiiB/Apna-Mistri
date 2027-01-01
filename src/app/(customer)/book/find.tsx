@@ -19,8 +19,7 @@ export default function FindWorkersRoute() {
   const { search, update } = useSearch();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category | null>(null);
-  // BACKEND(nearby-workers): send the phone's position once there is a real map.
-  const { result, retry } = useNearbyWorkers(category, search.location);
+  const { result, retry } = useNearbyWorkers(category, search);
 
   return (
     <FindWorkersScreen
@@ -28,7 +27,9 @@ export default function FindWorkersRoute() {
       query={query}
       category={category}
       suggestions={suggestCategories(query)}
-      result={result}
+      result={result?.status === 'found'
+        ? { ...result, workers: result.workers.filter(({ free }) => free !== null) }
+        : result}
       location={search.location}
       onChangeQuery={(text) => {
         setQuery(text);
@@ -41,6 +42,7 @@ export default function FindWorkersRoute() {
       onRetry={retry}
       onBack={goBack}
       onViewProfile={({ worker, free }) => {
+        if (!free) return;
         update({
           type: 'scheduled',
           category,

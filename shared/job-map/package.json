@@ -1,0 +1,6 @@
+{
+  "name": "@apna-mistri/job-map",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.tsx"
+}

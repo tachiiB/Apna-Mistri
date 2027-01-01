@@ -68,6 +68,7 @@ export function useRequestFlow(
   };
 
   const actions = useMemo(() => {
+    const acceptingTime = new Set<string>();
     const say = (id: string, from: 'worker' | 'customer', text: string, image?: ChatImage) => [
       ...(read(id)?.messages ?? []),
       createMessage(from, text, { image }),
@@ -342,9 +343,23 @@ export function useRequestFlow(
         if (demo) later(() => customerAnswersTime(id, proposal), DEMO_TIME_REPLY_MS);
       },
       /** The customer asked for this time, so accepting it confirms the booking. */
-      acceptNewTime: (id: string) => {
+      acceptNewTime: async (id: string) => {
         const session = read(id);
-        if (session?.hold?.status !== 'proposed' || !session.slot) return;
+        if (session?.hold?.status !== 'proposed' || !session.slot || acceptingTime.has(id)) return;
+        if (!demo) {
+          const { day, from, to } = session.slot;
+          acceptingTime.add(id);
+          try {
+            const row = await workerApi.event(id, 'accept_time', { day, from, to }) as Record<string, unknown>;
+            if (read(id)?.hold !== session.hold || row?.id !== id || row.status !== 'confirmed' ||
+                row.slot_day !== day || row.slot_from !== from || row.slot_to !== to) return;
+          } catch {
+            return;
+          } finally {
+            acceptingTime.delete(id);
+            onServerChange();
+          }
+        }
         patch(id, {
           status: 'confirmed',
           hold: null,
@@ -354,7 +369,6 @@ export function useRequestFlow(
             t('{slot} works for me. See you then.', { slot: formatSlot(session.slot) }),
           ),
         });
-        report(id, 'accept_time');
       },
       askForAnotherTime: (id: string) => {
         const session = read(id);

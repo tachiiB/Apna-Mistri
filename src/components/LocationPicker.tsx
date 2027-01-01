@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { coordinates, type Coordinates } from '@apna-mistri/job-map/coordinates';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Pressable, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,21 +16,24 @@ import { MdIcon } from './MdIcon';
 type Props = {
   location: string;
   onClose: () => void;
-  onConfirm: (location: string) => void;
+  coords?: Coordinates;
+  onConfirm: (location: string, coords?: Coordinates) => void;
 };
 
 /**
  * Full-screen interactive OpenStreetMap picker for the job address.
  */
-export function LocationPicker({ location, onClose, onConfirm }: Props) {
+export function LocationPicker({ location, coords, onClose, onConfirm }: Props) {
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
-  const [mapCenter, setMapCenter] = useState<{ lat: number; lon: number } | null>(null);
-  const [pinAddress, setPinAddress] = useState<string | null>(null);
+  const [pin, setPin] = useState(coords);
+  const [pinAddress, setPinAddress] = useState(location);
+  const revision = useRef(0);
   const [suggestions, setSuggestions] = useState<MapPlace[]>([]);
   const [locating, setLocating] = useState(false);
 
   const handleUseMyLocation = async () => {
+    const request = ++revision.current;
     setLocating(true);
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -39,8 +43,7 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
       }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const { latitude, longitude } = pos.coords;
-      setMapCenter({ lat: latitude, lon: longitude });
-      handleMapSelect(latitude, longitude);
+      if (request === revision.current) handleMapSelect(latitude, longitude);
     } catch {
       Alert.alert(t('Location unavailable'), t('Turn on GPS/location on your phone and try again.'));
     } finally {
@@ -51,24 +54,30 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2) return;
+    let active = true;
     const timer = setTimeout(() => {
-      mapsApi.search(trimmed).then(setSuggestions).catch(() => setSuggestions([]));
+      mapsApi.search(trimmed).then((items) => {
+        if (active) setSuggestions(items);
+      }).catch(() => {});
     }, 350);
-    return () => clearTimeout(timer);
+    return () => { active = false; clearTimeout(timer); };
   }, [query]);
 
   const handleMapSelect = (lat: number, lon: number) => {
+    const point = coordinates(lat, lon);
+    if (!point) return;
+    const request = ++revision.current;
     setQuery('');
     setSuggestions([]);
-    mapsApi
-      .reverse(lat, lon)
-      .then((addr) => {
-        if (addr) setPinAddress(addr);
-      })
-      .catch(() => {});
+    setPin(point);
+    // Keep the new pin usable even if the address lookup fails or returns out of order.
+    setPinAddress(lat.toFixed(5) + ', ' + lon.toFixed(5));
+    mapsApi.reverse(lat, lon).then((addr) => {
+      if (addr && revision.current === request) setPinAddress(addr);
+    }).catch(() => {});
   };
 
-  const selected = query.trim() || pinAddress || location;
+  const selected = query.trim() || pinAddress;
 
   return (
     <Modal visible animationType="slide" statusBarTranslucent onRequestClose={onClose}>
@@ -82,7 +91,11 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
           <MdIcon name="magnify" size={19} color={colors.iconGrey} />
           <TextInput
             value={query}
-            onChangeText={setQuery}
+            onChangeText={(value) => {
+              revision.current++;
+              setQuery(value);
+              setSuggestions([]);
+            }}
             placeholder={t('Street, area or place')}
             placeholderTextColor={colors.iconGrey}
             accessibilityLabel={t('Address of the job')}
@@ -108,9 +121,10 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
               <Pressable
                 key={`${item.latitude}-${item.longitude}`}
                 onPress={() => {
+                  revision.current++;
                   setQuery('');
                   setPinAddress(item.displayName);
-                  setMapCenter({ lat: item.latitude, lon: item.longitude });
+                  setPin(coordinates(item.latitude, item.longitude));
                   setSuggestions([]);
                 }}
                 style={styles.suggestionRow}
@@ -125,7 +139,7 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
         ) : null}
 
         <View style={styles.map}>
-          <InteractiveMap center={mapCenter} onSelectCoord={handleMapSelect} />
+          <InteractiveMap center={pin} onSelectCoord={handleMapSelect} />
           <Pressable
             onPress={handleUseMyLocation}
             disabled={locating}
@@ -158,7 +172,7 @@ export function LocationPicker({ location, onClose, onConfirm }: Props) {
           </View>
           <Button
             label={t('Use this location')}
-            onPress={() => onConfirm(selected)}
+            onPress={() => onConfirm(selected, query.trim() ? undefined : pin)}
             style={styles.button}
           />
         </View>

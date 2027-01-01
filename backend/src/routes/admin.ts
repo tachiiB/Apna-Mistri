@@ -3,7 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { getJwtSecret } from '../authCore.js';
+import { scheduleFree } from '../bookingShared.js';
 import { WsHub } from '../ws.js';
+import { BOOKING_WORKER_FIELDS, isValidPhoto } from './bookings.js';
 
 /**
  * Admin API on the unified backend (same DB customer/worker apps use).
@@ -17,17 +20,13 @@ type AdminReq = Request & { admin?: { id: string; email: string; name: string; r
 
 const COOKIE = 'apna_admin_session';
 const CSRF_COOKIE = 'apna_admin_csrf';
-let warned = false;
-function adminSecret(): string {
-  const s = process.env.ADMIN_JWT_SECRET?.trim();
-  if (s && s.length >= 32) return s;
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('ADMIN_JWT_SECRET must be set (32+ chars) in production.');
+
+export function assertAdminConfig(): void {
+  getJwtSecret('ADMIN_JWT_SECRET');
+  if (process.env.NODE_ENV === 'production' && process.env.ADMIN_PASSWORD?.trim() === '<at-least-12-chars>') {
+    throw new Error('ADMIN_PASSWORD must not use the example value in production.');
   }
-  if (!warned) { warned = true; console.warn('[admin] WARNING: ADMIN_JWT_SECRET missing/short; dev-only secret in use.'); }
-  return 'dev-only-admin-secret-do-not-use-in-production';
 }
-export function assertAdminConfig(): void { adminSecret(); }
 
 const now = () => new Date().toISOString();
 function err(res: Response, status: number, message: string, code = 'error') {
@@ -72,7 +71,7 @@ export function createAdminAuthRouter(db: DatabaseSync): Router {
     const sid = crypto.randomUUID();
     const exp = Date.now() + 8 * 3600_000;
     db.prepare('INSERT INTO admin_sessions (id,admin_id,expires_at,created_at) VALUES (?,?,?,?)').run(sid, admin.id, exp, now());
-    const token = jwt.sign({ sub: admin.id, email: admin.email, role: admin.role, typ: 'admin', sid, ver: admin.session_version }, adminSecret(), { expiresIn: '8h' });
+    const token = jwt.sign({ sub: admin.id, email: admin.email, role: admin.role, typ: 'admin', sid, ver: admin.session_version }, getJwtSecret('ADMIN_JWT_SECRET'), { expiresIn: '8h' });
     const csrf = crypto.randomBytes(24).toString('hex');
     const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
     res.setHeader('Set-Cookie', [
@@ -105,7 +104,7 @@ function verifyAdmin(db: DatabaseSync, req: Request): { admin: { id: string; ema
   const token = bearer || cookieToken;
   if (!token) return null;
   try {
-    const d = jwt.verify(token, adminSecret()) as any;
+    const d = jwt.verify(token, getJwtSecret('ADMIN_JWT_SECRET')) as any;
     if (d.typ !== 'admin' || !d.sub) return null;
     const admin = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(d.sub) as any;
     if (!admin || admin.session_version !== d.ver) return null;
@@ -166,7 +165,7 @@ const mapBooking = (r: any) => ({
   estimateMin: r.fair_estimate_pkr, estimateMax: r.agreed_price_pkr, agreedPricePkr: r.agreed_price_pkr,
   slotDay: r.slot_day, slotFrom: r.slot_from, slotTo: r.slot_to, createdAt: r.created_at,
 });
-const BOOKING_SELECT = `SELECT b.*, c.full_name AS customer_name, w.name AS worker_name FROM bookings b
+const BOOKING_SELECT = `SELECT b.*, c.full_name AS customer_name, ${BOOKING_WORKER_FIELDS} FROM bookings b
   JOIN customers c ON c.id = b.customer_id LEFT JOIN workers w ON w.id = b.worker_id`;
 
 export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
@@ -249,9 +248,10 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     const b = req.body || {};
     try {
       db.exec('BEGIN');
-      db.prepare('UPDATE customers SET full_name=?, email=?, phone=?, address=?, city=?, status=? WHERE id=?').run(
+      const address = String(b.area ?? r.address).slice(0, 200);
+      db.prepare('UPDATE customers SET full_name=?, email=?, phone=?, address=?, has_pin=?, city=?, status=? WHERE id=?').run(
         String(b.name ?? r.full_name).slice(0, 120), String(b.email ?? r.email).slice(0, 254), String(b.phone ?? r.phone).slice(0, 40),
-        String(b.area ?? r.address).slice(0, 200), String(b.city ?? r.city ?? 'Lahore').slice(0, 120),
+        address, address === r.address ? r.has_pin : 0, String(b.city ?? r.city ?? 'Lahore').slice(0, 120),
         ['active', 'inactive'].includes(b.status) ? b.status : r.status, r.id);
       audit(db, req, 'customer.update', 'customer', r.id);
       db.exec('COMMIT');
@@ -344,19 +344,35 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     res.json({ data: mapBooking(r) });
   });
   router.patch('/bookings/:id', write, (req: AdminReq, res) => {
-    const r = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id)) as any;
-    if (!r) return err(res, 404, 'Booking not found.');
     const b = req.body || {};
-    const current = adminBookingStatus(r);
-    db.exec('BEGIN');
+    let r;
+    db.exec('BEGIN IMMEDIATE');
     try {
+      r = db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(req.params.id)) as any;
+      if (!r) { db.exec('ROLLBACK'); return err(res, 404, 'Booking not found.'); }
+      const current = adminBookingStatus(r);
       if (b.workerId !== undefined && b.workerId !== r.worker_id) {
         if (['completed', 'cancelled', 'declined'].includes(current)) { db.exec('ROLLBACK'); return err(res, 409, 'Closed bookings cannot be reassigned.'); }
         if (b.workerId) {
           const w = db.prepare('SELECT * FROM workers WHERE id = ?').get(String(b.workerId)) as any;
           if (!w || w.verification_status !== 'approved' || w.account_status !== 'active') { db.exec('ROLLBACK'); return err(res, 400, 'Assigned worker must be approved and active.'); }
+          if (r.mode === 'scheduled' && r.status === 'confirmed' && b.status !== 'cancelled' &&
+              !scheduleFree(db, w.id, r.slot_day, r.slot_from, r.slot_to)) {
+            db.exec('ROLLBACK');
+            return err(res, 409, 'Worker already booked at this time.');
+          }
         }
-        db.prepare('UPDATE bookings SET worker_id = ? WHERE id = ?').run(b.workerId || null, r.id);
+        // A replacement cannot inherit the old worker's GPS or outstanding offer.
+        db.prepare(`UPDATE bookings SET worker_id = ?, worker_latitude = NULL, worker_longitude = NULL
+                    WHERE id = ?`).run(b.workerId || null, r.id);
+        if (r.status === 'negotiating' && r.last_offer_from === 'worker') {
+          db.prepare('UPDATE bookings SET worker_offer_pkr = NULL, last_offer_from = NULL WHERE id = ?').run(r.id);
+        }
+        // Keep an active customer countdown, customer proposal and any agreed price intact.
+        if (r.status === 'timePending' && r.proposed_by === 'worker' && r.deadline_at == null) {
+          db.prepare(`UPDATE bookings SET proposed_by = NULL, proposed_day = NULL, proposed_from = NULL,
+                      proposed_to = NULL WHERE id = ?`).run(r.id);
+        }
       }
       if (b.status && b.status !== current) {
         if (b.status === 'cancelled') {
@@ -375,6 +391,10 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already */ } throw e; }
     const updated = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(r.id) as any;
     hub.pushToBookingParties(updated, { type: 'booking:update', payload: updated, actor: 'admin', event: 'admin_update' });
+    if (r.worker_id && r.worker_id !== updated.worker_id) {
+      // Trigger the previous worker's existing refresh without sharing the new assignment.
+      hub.pushToWorker(r.worker_id, { type: 'booking:update', actor: 'admin', event: 'admin_update', payload: { id: r.id } });
+    }
     res.json({ data: mapBooking(updated) });
   });
 
@@ -577,9 +597,24 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     const found = findConversation(String(req.params.id));
     if (!found) return err(res, 404, 'Conversation not found.');
     const { audience, t, row } = found;
-    const messages = (db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? ORDER BY id ASC`).all(row.id) as any[])
-      .map((m) => ({ id: m.id, conversationId: row.id, senderType: m.sender, senderId: m.sender === 'admin' ? 'admin' : row[t.participant],
-        senderName: m.sender === 'admin' ? 'Admin' : row.participant_name, body: m.text, readAt: m.read_at, createdAt: m.created_at }));
+    const after = req.query.after;
+    if (after !== undefined && (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)))) {
+      return err(res, 400, 'Invalid message cursor.');
+    }
+    // Bound photo-heavy catch-up reads. A normal open still returns the full thread.
+    const batch = 8;
+    const rows = after === undefined
+      ? db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? ORDER BY id ASC`).all(row.id)
+      : db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? AND id > ? ORDER BY id ASC LIMIT ?`).all(row.id, Number(after), batch + 1);
+    const more = after !== undefined && rows.length > batch;
+    if (more) rows.pop();
+    const messages = rows.map((m: any) => ({ id: m.id, conversationId: row.id, senderType: m.sender, senderId: m.sender === 'admin' ? 'admin' : row[t.participant],
+        senderName: m.sender === 'admin' ? 'Admin' : row.participant_name, body: m.text,
+        photoUrl: m.photo_url && isValidPhoto(m.photo_url) ? m.photo_url : undefined,
+        readAt: m.read_at, createdAt: m.created_at }));
+    if (after !== undefined) {
+      return res.json({ data: { id: row.id, audience, status: row.workflow_status || 'open', messages, more } });
+    }
     let booking: any = null;
     if (row.booking_id) booking = db.prepare('SELECT status, location FROM bookings WHERE id = ?').get(row.booking_id);
     res.json({ data: { ...convSummary(audience, row), bookingStatus: booking ? adminBookingStatus({ ...booking, job_stage: booking.job_stage }) : undefined,
@@ -588,7 +623,11 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
   router.post('/support/conversations/:id/read', write, (req, res) => {
     const found = findConversation(String(req.params.id));
     if (!found) return err(res, 404, 'Conversation not found.');
-    db.prepare(`UPDATE ${found.t.m} SET read_at = ? WHERE query_id = ? AND sender != 'admin' AND read_at IS NULL`).run(now(), found.row.id);
+    // A reply may arrive between rendering a batch and acknowledging it.
+    const through = req.body?.through === undefined ? Number.MAX_SAFE_INTEGER : req.body.through;
+    if (!Number.isSafeInteger(through) || through < 0) return err(res, 400, 'Invalid read cursor.');
+    db.prepare(`UPDATE ${found.t.m} SET read_at = ? WHERE query_id = ? AND id <= ? AND sender != 'admin' AND read_at IS NULL`)
+      .run(now(), found.row.id, through);
     res.json({ data: { ok: true } });
   });
   function deliverSupport(audience: string, row: any, msgRow: any, wasPending: boolean) {
@@ -652,8 +691,10 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
       audit(db, req, `support.${status}`, 'support', row.id, audience);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
-    if (wasPending && (status === 'open' || status === 'waiting')) {
-      const ev = { type: 'support:accepted', payload: { id: row.id, audience }, actor: 'admin' };
+    const accepted = wasPending && (status === 'open' || status === 'waiting');
+    if (accepted || status !== row.workflow_status) {
+      const ev = { type: accepted ? 'support:accepted' : 'support:status',
+        payload: { id: row.id, audience, status }, actor: 'admin' };
       if (audience === 'customer') hub.pushToCustomer(row.customer_id, ev); else hub.pushToWorker(row.worker_id, ev);
     }
     res.json({ data: { id: row.id, status } });

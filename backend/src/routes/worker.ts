@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { requireWorker, signAccessToken, type AuthedRequest } from '../authCore.js';
 import { applyWorkerEvent, earningsFor, getBooking, pushBooking } from '../bookingShared.js';
 import { WsHub } from '../ws.js';
+import { isValidPhoto } from './bookings.js';
 
 const ACCESS_TTL_MS = 15 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -501,6 +502,10 @@ export function createWorkerRouter(db: DatabaseSync, hub: WsHub): Router {
     }
     if (!text?.trim() && !photoUrl) {
       res.status(400).json({ error: 'text or photoUrl is required' });
+      return;
+    }
+    if (photoUrl != null && (typeof photoUrl !== 'string' || (photoUrl && !isValidPhoto(photoUrl)))) {
+      res.status(400).json({ error: 'Invalid support photo.' });
       return;
     }
     const cur = db

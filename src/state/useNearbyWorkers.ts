@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+import type { Search } from '../data/search';
 import type { Category } from '../data/categories';
 import type { NearbyWorker } from '../data/workers';
 import { workersApi } from '../services/workers';
@@ -10,10 +11,14 @@ export type NearbyResult =
 const LOADING: NearbyResult = { status: 'loading' };
 
 /** Workers of a category near `location`, nearest first. Null while no category is chosen. */
-export function useNearbyWorkers(category: Category | null, location: string) {
+export function useNearbyWorkers(
+  category: Category | null,
+  { location, coords }: Pick<Search, 'location' | 'coords'>,
+  window?: Search['scheduledWindow'],
+) {
   const [attempt, setAttempt] = useState(0);
   const [answer, setAnswer] = useState<{ key: string; result: NearbyResult } | null>(null);
-  const key = `${category}/${location}/${attempt}`;
+  const key = JSON.stringify([category, location, coords?.latitude, coords?.longitude, window, attempt]);
 
   useEffect(() => {
     if (!category) return;
@@ -22,14 +27,14 @@ export function useNearbyWorkers(category: Category | null, location: string) {
     const show = (result: NearbyResult) => {
       if (current) setAnswer({ key, result });
     };
-    workersApi.findNearby({ category, location }).then(
+    workersApi.findNearby({ category, location, coords, window }).then(
       (workers) => show({ status: 'found', workers }),
       () => show({ status: 'failed' }),
     );
     return () => {
       current = false;
     };
-  }, [category, location, key]);
+  }, [category, location, coords, window, key]);
 
   return {
     result: category ? (answer?.key === key ? answer.result : LOADING) : null,

@@ -103,9 +103,9 @@ export const mockWorkersApi: WorkersApi = {
       }));
   },
 
-  async freeSlots(workerId, day) {
-    const record = records.find(({ worker }) => worker.id === workerId);
-    if (!record) return [];
-    return hourSlots({ day, from: record.from, to: record.to });
+  async freeSlots(workerId, window) {
+    // Scheduled search supplies the chosen hours. Find Workers supplies the advertised hours.
+    if (!records.some(({ worker }) => worker.id === workerId)) return [];
+    return hourSlots(window);
   },
 };
