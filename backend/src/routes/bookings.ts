@@ -203,15 +203,16 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(404).json({ error: 'Booking not found' });
       return;
     }
-    // An urgent price tap is for the displayed worker and amount only.
+    // Older clients omit mode for urgent bookings.
     const expected = req.body?.expected;
     if (expected !== undefined) {
-      if (bk.mode !== 'urgent' || bk.worker_id !== expected?.workerId || !validPrice(expected?.pricePkr)) {
+      if (bk.mode !== (expected?.mode ?? 'urgent') || bk.worker_id !== expected?.workerId || !validPrice(expected?.pricePkr)) {
         res.status(409).json({ error: 'Booking no longer matches this request.' });
         return;
       }
       // The worker may have accepted the counter, or the first acknowledgement was lost.
-      if (bk.status === 'confirmed' && bk.agreed_price_pkr === expected.pricePkr && bk.job_stage !== 'completed') {
+      const accepted = bk.mode === 'urgent' ? bk.status === 'confirmed' : bk.status === 'timePending';
+      if (accepted && bk.agreed_price_pkr === expected.pricePkr && bk.job_stage !== 'completed') {
         res.json(bk);
         return;
       }
@@ -222,7 +223,8 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
         return;
       }
     }
-    if ((bk.status !== 'waiting' && bk.status !== 'negotiating') || !bk.worker_offer_pkr) {
+    if ((bk.status !== 'waiting' && bk.status !== 'negotiating') || !validPrice(bk.worker_offer_pkr) ||
+        (bk.mode === 'scheduled' && bk.last_offer_from !== 'worker')) {
       res.status(409).json({ error: 'No worker offer to accept.' });
       return;
     }
@@ -319,12 +321,28 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
   // Customer accepts proposed time -> confirmed
   router.post('/:id/accept-time', (req: AuthedRequest, res) => {
     const bkA = ownBooking(req);
-    if (!bkA || bkA.status !== 'timePending' || !bkA.agreed_price_pkr) {
-      res.status(409).json({ error: 'Agree the price and a proposed time before confirming.' });
-      return;
+    const expected = req.body?.expected;
+    if (bkA && expected !== undefined) {
+      if (bkA.mode !== 'scheduled' || bkA.worker_id !== expected?.workerId ||
+          !validPrice(expected?.pricePkr) || bkA.agreed_price_pkr !== expected.pricePkr) {
+        res.status(409).json({ error: 'Booking no longer matches this request.' });
+        return;
+      }
+      // Retry after a lost acknowledgement must not send a second confirmation.
+      if (bkA.status === 'confirmed' && bkA.job_stage !== 'completed' && bkA.slot_day === expected.day &&
+          bkA.slot_from === expected.from && bkA.slot_to === expected.to) {
+        res.json(bkA);
+        return;
+      }
+      if (bkA.proposed_day !== expected.day || bkA.proposed_from !== expected.from || bkA.proposed_to !== expected.to) {
+        res.status(409).json({ error: 'Proposed time changed.' });
+        return;
+      }
     }
-    if (false) {
-      res.status(404).json({ error: 'Booking not found' });
+    if (!bkA || bkA.status !== 'timePending' || !bkA.agreed_price_pkr ||
+        bkA.proposed_by !== 'worker' || bkA.deadline_at != null ||
+        !bkA.proposed_day || !bkA.proposed_from || !bkA.proposed_to) {
+      res.status(409).json({ error: 'Agree the price and a proposed time before confirming.' });
       return;
     }
     db.prepare(

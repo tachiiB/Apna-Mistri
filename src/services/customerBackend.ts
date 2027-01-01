@@ -1,3 +1,6 @@
+import type { BookingType } from '../data/bookingType';
+import type { PriceOffer } from '../data/bookings';
+import type { TimeSlot } from '../utils/bookingTimes';
 import { fetchWithTimeout, getApiBaseUrl } from './apiConfig';
 import { readSession } from './auth/sessionStore';
 import { isDemoMode } from './demoMode';
@@ -89,6 +92,17 @@ export const profileApi = {
   },
 };
 
+/** Both live events and reloads include the previous side's price. Only the last one is open. */
+export function currentOffer(row: Record<string, unknown>): PriceOffer | null {
+  const from = row.last_offer_from;
+  if (row.status !== 'negotiating' || (from !== 'worker' && from !== 'customer')) return null;
+  const amountPkr = from === 'worker' ? row.worker_offer_pkr : row.customer_offer_pkr;
+  return typeof amountPkr === 'number' && Number.isSafeInteger(amountPkr) && amountPkr > 0
+    ? { from, amountPkr } : null;
+}
+
+type ExpectedPrice = { workerId: string; pricePkr: number };
+
 export const bookingsApi = {
   async create(
     localId: string,
@@ -128,23 +142,24 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  async acceptOffer(localId: string, expected?: { workerId: string; pricePkr: number }) {
+  async acceptOffer(localId: string, expected: ExpectedPrice & { mode?: BookingType }) {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-offer`, {
       method: 'POST',
       headers: await authHeaders(),
-      body: expected ? JSON.stringify({ expected }) : undefined,
+      body: JSON.stringify({ expected }),
     });
-    if (expected && res.status === 409) {
+    if (res.status === 409) {
       const conflict = await res.json() as { status?: string; workerOfferPkr?: number };
       return { confirmed: false, waiting: conflict.status === 'negotiating', offer: conflict.workerOfferPkr };
     }
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
     const row = await res.json() as ServerBookingRow;
-    if (expected && (row.id !== id || row.mode !== 'urgent' || row.worker_id !== expected.workerId ||
-        row.status !== 'confirmed' || row.agreed_price_pkr !== expected.pricePkr))
-      throw new Error('Urgent booking was not confirmed');
-    return { confirmed: row.status === 'confirmed' };
+    const mode = expected.mode ?? 'urgent';
+    if (row.id !== id || row.mode !== mode || row.worker_id !== expected.workerId ||
+        row.status !== (mode === 'urgent' ? 'confirmed' : 'timePending') || row.agreed_price_pkr !== expected.pricePkr)
+      throw new Error('Booking price was not accepted');
+    return { confirmed: row.status === 'confirmed', timePending: row.status === 'timePending' };
   },
 
   async refuseTime(localId: string) {
@@ -175,13 +190,18 @@ export const bookingsApi = {
     if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
   },
 
-  async acceptTime(localId: string) {
+  async acceptTime(localId: string, expected: ExpectedPrice & TimeSlot) {
     const id = getServerBookingId(localId);
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/bookings/${id}/accept-time`, {
       method: 'POST',
       headers: await authHeaders(),
+      body: JSON.stringify({ expected }),
     });
-    if (!res.ok) throw new Error(`Booking action failed (${res.status})`);
+    if (!res.ok) return false;
+    const row = await res.json() as ServerBookingRow;
+    return row.id === id && row.mode === 'scheduled' && row.worker_id === expected.workerId &&
+      row.status === 'confirmed' && row.agreed_price_pkr === expected.pricePkr &&
+      row.slot_day === expected.day && row.slot_from === expected.from && row.slot_to === expected.to;
   },
 
   async endNegotiation(localId: string) {

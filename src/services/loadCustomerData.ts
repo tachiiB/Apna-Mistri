@@ -7,6 +7,7 @@ import type { SupportCategory, SupportQuery } from '../data/support';
 import { sampleWorkers } from '../data/workers';
 import { formatClock } from '../utils/format';
 import {
+  currentOffer,
   customerDataApi,
   registerSupportReference,
   registerServerBooking,
@@ -41,7 +42,8 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
   const localId = registerServerBooking(row.id);
   const slot = { day: str(row.slot_day), from: str(row.slot_from), to: str(row.slot_to) };
   const proposal =
-    row.proposed_day && row.status === 'timePending'
+    row.status === 'timePending' && row.proposed_by === 'worker' && row.deadline_at == null &&
+    row.proposed_day && row.proposed_from && row.proposed_to
       ? { day: str(row.proposed_day), from: str(row.proposed_from), to: str(row.proposed_to) }
       : null;
   const worker = {
@@ -83,12 +85,7 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
       closed: [],
       replaces: null,
     },
-    offer:
-      status === 'negotiating' && row.mode === 'urgent' && row.last_offer_from === 'customer' && row.customer_offer_pkr
-        ? { from: 'customer', amountPkr: num(row.customer_offer_pkr) }
-        : status === 'negotiating' && row.worker_offer_pkr
-          ? { from: 'worker', amountPkr: num(row.worker_offer_pkr) }
-          : null,
+    offer: currentOffer(row),
     proposal,
     hold: null,
     notYetCount: num(row.not_yet_count),

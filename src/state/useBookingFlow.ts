@@ -15,7 +15,7 @@ import { newJob, type ChatImage } from '../data/job';
 import { firstName } from '../data/workers';
 import { formatSlot, hourLater, type TimeSlot } from '../utils/bookingTimes';
 import { formatPkr } from '../utils/format';
-import { bookingsApi, getLocalBookingId, isLiveBooking, registerServerBooking } from '../services/customerBackend';
+import { bookingsApi, currentOffer, getLocalBookingId, isLiveBooking, registerServerBooking } from '../services/customerBackend';
 import { isDemoMode } from '../services/demoMode';
 import type { ServerEvent } from '../services/liveEvents';
 import { useTimers, type Records } from './hooks';
@@ -52,15 +52,46 @@ export function useBookingFlow(
   const later = useTimers();
 
   return useMemo(() => {
+    const accepting = new Set<string>();
     const say = (id: string, from: 'worker' | 'customer', text: string, image?: ChatImage) => [
       ...(read(id)?.messages ?? []),
       createMessage(from, text, image),
     ];
 
+    const workerPrice = (booking: Booking, amountPkr: number | null) => {
+      const { id, status, offer, description } = booking;
+      if (status !== 'waiting' && status !== 'negotiating') return;
+      if (amountPkr === null && status !== 'waiting') return;
+      if (offer?.from === 'worker' && offer.amountPkr === amountPkr) return;
+      const name = firstName(booking.worker);
+      const messages = status === 'waiting'
+        ? [createMessage('customer', description), ...booking.messages] : [...booking.messages];
+      if (amountPkr === null) {
+        patch(id, { status: 'negotiating', messages, offer: null });
+        notify(booking, {
+          icon: 'message-text', title: t('{name} wants to do the job', { name }),
+          text: t('Waiting for worker response'),
+        });
+        return;
+      }
+      const price = formatPkr(amountPkr);
+      messages.push(createMessage('worker', offer
+        ? lowerOffer(amountPkr)
+        : t('Assalam o Alaikum! I can do the work. My offer is {price}.', { price })));
+      patch(id, { status: 'negotiating', messages, offer: { from: 'worker', amountPkr } });
+      notify(booking, {
+        icon: offer ? 'cash-multiple' : 'message-text',
+        title: offer ? t('{name} sent a new price', { name }) : t('{name} wants to do the job', { name }),
+        text: offer?.from === 'customer'
+          ? t('{price} (you offered {price2})', { price, price2: formatPkr(offer.amountPkr) })
+          : t('Their offer is {price}. Agree on the price in the chat.', { price }),
+      });
+    };
+
     const workerAnswersRequest = (id: string) => {
       const booking = read(id);
       if (booking?.status !== 'waiting') return;
-      const { worker, description } = booking;
+      const { worker } = booking;
       const name = firstName(worker);
 
       if (demoReplies[worker.id]?.declines) {
@@ -73,23 +104,7 @@ export function useBookingFlow(
         return;
       }
 
-      const price = formatPkr(worker.offerPkr);
-      patch(id, {
-        status: 'negotiating',
-        offer: { from: 'worker', amountPkr: worker.offerPkr },
-        messages: [
-          createMessage('customer', description),
-          createMessage(
-            'worker',
-            t('Assalam o Alaikum! I can do the work. My offer is {price}.', { price }),
-          ),
-        ],
-      });
-      notify(booking, {
-        icon: 'message-text',
-        title: t('{name} wants to do the job', { name }),
-        text: t('Their offer is {price}. Agree on the price in the chat.', { price }),
-      });
+      workerPrice(booking, worker.offerPkr);
     };
 
     const agree = (id: string, amountPkr: number, from: 'worker' | 'customer') => {
@@ -127,18 +142,7 @@ export function useBookingFlow(
         between < worker.offerPkr &&
         !booking.messages.some(({ text }) => text === lowerOffer(between))
       ) {
-        patch(id, {
-          offer: { from: 'worker', amountPkr: between },
-          messages: say(id, 'worker', lowerOffer(between)),
-        });
-        notify(booking, {
-          icon: 'cash-multiple',
-          title: t('{name} sent a new price', { name }),
-          text: t('{price} (you offered {price2})', {
-            price: formatPkr(between),
-            price2: formatPkr(offer.amountPkr),
-          }),
-        });
+        workerPrice(booking, between);
         return;
       }
       agree(id, offer.amountPkr, 'worker');
@@ -152,7 +156,9 @@ export function useBookingFlow(
     /** The time waits for the customer's answer. It can be the requested one or another. */
     const workerSendsTime = (id: string, slot: TimeSlot) => {
       const booking = read(id);
-      if (booking?.status !== 'timePending' || booking.proposal) return;
+      if (booking?.status !== 'timePending') return;
+      const previous = booking.proposal;
+      if (previous && previous.day === slot.day && previous.from === slot.from && previous.to === slot.to) return;
       if (booking.hold && booking.hold.status !== 'expired') return;
       patch(id, {
         proposal: slot,
@@ -299,22 +305,28 @@ export function useBookingFlow(
       acceptOffer: async (id: string) => {
         const booking = read(id);
         if (booking?.status !== 'negotiating' || booking.offer?.from !== 'worker') return;
-        if (booking.type === 'urgent') {
-          // A negotiation restored after restart has the same price-only rules.
+        if (accepting.has(id)) return;
+        if (isLiveBooking(id)) {
+          const offer = booking.offer;
+          accepting.add(id);
           const result = await bookingsApi.acceptOffer(id, {
-            workerId: booking.worker.id, pricePkr: booking.offer.amountPkr,
+            mode: booking.type, workerId: booking.worker.id, pricePkr: offer.amountPkr,
           }).catch(() => null);
-          if (read(id)?.status !== 'negotiating') return;
-          if (!result?.confirmed) {
-            if (result?.offer) patch(id, { offer: { from: 'worker', amountPkr: result.offer } });
+          accepting.delete(id);
+          const current = read(id);
+          if (current?.status !== 'negotiating' || current.offer !== offer) return;
+          if (!result?.confirmed && !result?.timePending) {
+            if (result?.offer) workerPrice(current, result.offer);
+            else if (result?.waiting && booking.type === 'scheduled') patch(id, { offer: null });
             return;
           }
-        } else if (isLiveBooking(id)) bookingsApi.acceptOffer(id).catch(() => {});
+        } else if (!isDemoMode()) return;
         agree(id, booking.offer.amountPkr, 'customer');
       },
       sendOffer: (id: string, amountPkr: number) => {
         const booking = read(id);
         if (booking?.status !== 'negotiating' || booking.offer?.from !== 'worker') return;
+        if (accepting.has(id)) return;
         const offer = { from: 'customer', amountPkr } as const;
         patch(id, {
           offer,
@@ -328,7 +340,7 @@ export function useBookingFlow(
         if (isDemoMode() && !isLiveBooking(id)) later(() => workerAnswersOffer(id, offer), DEMO_PRICE_REPLY_MS);
       },
       endNegotiation: (id: string) => {
-        if (read(id)?.status !== 'negotiating') return;
+        if (accepting.has(id) || read(id)?.status !== 'negotiating') return;
         bookingsApi.endNegotiation(id).catch(() => {});
         patch(id, {
           status: 'ended',
@@ -337,10 +349,19 @@ export function useBookingFlow(
         });
       },
       /** Accepts the worker's time, which confirms the booking. */
-      acceptTime: (id: string) => {
+      acceptTime: async (id: string) => {
         const booking = read(id);
-        if (booking?.status !== 'timePending' || !booking.proposal) return;
-        bookingsApi.acceptTime(id).catch(() => {});
+        if (booking?.status !== 'timePending' || !booking.proposal || !booking.agreedPricePkr || accepting.has(id)) return;
+        if (isLiveBooking(id)) {
+          const proposal = booking.proposal;
+          accepting.add(id);
+          const confirmed = await bookingsApi.acceptTime(id, {
+            workerId: booking.worker.id, pricePkr: booking.agreedPricePkr, ...proposal,
+          }).catch(() => false);
+          accepting.delete(id);
+          const current = read(id);
+          if (!confirmed || current?.status !== 'timePending' || current.proposal !== proposal) return;
+        } else if (!isDemoMode()) return;
         patch(id, {
           status: 'confirmed',
           slot: booking.proposal,
@@ -352,7 +373,7 @@ export function useBookingFlow(
       /** "Not yet": the customer has to propose another time before the countdown ends. */
       refuseTime: (id: string) => {
         const booking = read(id);
-        if (booking?.status !== 'timePending' || !booking.proposal) return;
+        if (booking?.status !== 'timePending' || !booking.proposal || accepting.has(id)) return;
         patch(id, {
           proposal: null,
           notYetCount: booking.notYetCount + 1,
@@ -391,34 +412,23 @@ export function useBookingFlow(
         const id = getLocalBookingId(String(row.id ?? ''));
         if (!id) return;
         const booking = read(id);
-        if (!booking) return;
+        if (!booking || row.worker_id !== booking.worker.id || row.mode !== booking.type) return;
         const name = firstName(booking.worker);
         const slotOf = (day: unknown, from: unknown, to: unknown): TimeSlot | null =>
           day && from && to ? { day: String(day), from: String(from), to: String(to) } : null;
 
         switch (serverEvent.event) {
-          case 'interested': {
-            if (booking.status !== 'waiting') return;
-            const amountPkr = Number(row.worker_offer_pkr ?? booking.worker.offerPkr);
-            const price = formatPkr(amountPkr);
-            patch(id, {
-              status: 'negotiating',
-              offer: { from: 'worker', amountPkr },
-              messages: [
-                createMessage('customer', booking.description),
-                createMessage('worker', t('Assalam o Alaikum! I can do the work. My offer is {price}.', { price })),
-              ],
-            });
-            notify(booking, {
-              icon: 'message-text',
-              title: t('{name} wants to do the job', { name }),
-              text: t('Their offer is {price}. Agree on the price in the chat.', { price }),
-            });
+          case 'interested':
+          case 'counter_offer': {
+            const offer = currentOffer(row);
+            if (offer?.from === 'worker') workerPrice(booking, offer.amountPkr);
+            else if (serverEvent.event === 'interested' && row.status === 'negotiating' && !offer)
+              workerPrice(booking, null);
             return;
           }
           case 'declined': {
-            if (booking.status !== 'waiting') return;
-            patch(id, { status: 'declined' });
+            if (booking.status !== 'waiting' && booking.status !== 'negotiating') return;
+            patch(id, { status: 'declined', offer: null });
             notify(booking, {
               icon: 'close-circle',
               title: t('{name} declined your request', { name }),
@@ -426,28 +436,11 @@ export function useBookingFlow(
             });
             return;
           }
-          case 'counter_offer': {
-            if (booking.status !== 'negotiating') return;
-            const amountPkr = Number(row.worker_offer_pkr);
-            if (!amountPkr) return;
-            patch(id, {
-              offer: { from: 'worker', amountPkr },
-              messages: say(id, 'worker', lowerOffer(amountPkr)),
-            });
-            notify(booking, {
-              icon: 'cash-multiple',
-              title: t('{name} sent a new price', { name }),
-              text: t('{price} (you offered {price2})', {
-                price: formatPkr(amountPkr),
-                price2: formatPkr(booking.offer?.amountPkr ?? amountPkr),
-              }),
-            });
-            return;
-          }
           case 'price_agreed': {
-            const amountPkr = Number(row.agreed_price_pkr ?? booking.offer?.amountPkr);
-            if (!amountPkr || booking.status === 'timePending' || booking.status === 'confirmed') return;
-            if (booking.type === 'urgent' && row.status !== 'confirmed') return;
+            const amountPkr = row.agreed_price_pkr;
+            if (typeof amountPkr !== 'number' || !Number.isSafeInteger(amountPkr) || amountPkr <= 0 ||
+                booking.status !== 'negotiating') return;
+            if (row.status !== (booking.type === 'urgent' ? 'confirmed' : 'timePending')) return;
             agree(id, amountPkr, 'worker');
             if (booking.type === 'urgent') return;
             notify(booking, {
@@ -460,6 +453,10 @@ export function useBookingFlow(
             return;
           }
           case 'send_time': {
+            if (row.status !== 'timePending' || row.proposed_by !== 'worker') return;
+            // The time event can beat the HTTP price acknowledgement.
+            if (booking.status === 'negotiating' && booking.offer?.from === 'worker' &&
+                row.agreed_price_pkr === booking.offer.amountPkr) agree(id, booking.offer.amountPkr, 'customer');
             const proposal = slotOf(row.proposed_day, row.proposed_from, row.proposed_to);
             if (proposal) workerSendsTime(id, proposal);
             return;
@@ -476,11 +473,14 @@ export function useBookingFlow(
             return;
           }
           case 'accept_time': {
-            if (booking.status === 'confirmed') return;
-            const when = formatSlot(booking.slot);
+            if (booking.status !== 'timePending' || row.status !== 'confirmed' ||
+                !booking.agreedPricePkr || row.agreed_price_pkr !== booking.agreedPricePkr) return;
+            const slot = slotOf(row.slot_day, row.slot_from, row.slot_to);
+            if (!slot) return;
+            const when = formatSlot(slot);
             patch(id, {
               status: 'confirmed',
-              hold: null,
+              slot, proposal: null, hold: null,
               messages: say(id, 'worker', t('{when} works for me. See you then.', { when })),
             });
             notify(booking, { icon: 'check-decagram', title: t('Booking confirmed'), text: when });

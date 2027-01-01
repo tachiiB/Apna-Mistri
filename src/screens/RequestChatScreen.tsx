@@ -73,7 +73,7 @@ export function RequestChatScreen({
         onCannotAgree={onCannotAgree}
       />
     ) : (
-      waiting(t('Waiting for {name} to answer your price', { name }))
+      waiting(offer ? t('Waiting for {name} to answer your price', { name }) : t('Waiting for {name}', { name }))
     );
 
   const time = () => {
