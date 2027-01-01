@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 
 import { AlertBanner } from '../components/AlertBanner';
 import { useCustomer } from './CustomerProvider';
+import { useIncomingCalls } from './useCall';
 import { useOpenNotification } from './useOpenNotification';
 
 /** Chats with a worker and with Admin Support. */
@@ -16,6 +17,7 @@ export function NotificationBanner() {
   const { alert, notifications, dismissAlert, markTargetRead } = useCustomer();
   const openNotification = useOpenNotification();
   const pathname = usePathname();
+  useIncomingCalls();
 
   const openId = CHAT_PATH.exec(pathname)?.[1];
   const hasUnread = notifications.some((item) => item.unread && item.targetId === openId);

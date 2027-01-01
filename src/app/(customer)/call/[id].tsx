@@ -4,7 +4,6 @@ import { useLanguage } from '../../../i18n';
 import { CallScreen } from '../../../screens/CallScreen';
 import { useCustomer } from '../../../state/CustomerProvider';
 import { useCall } from '../../../state/useCall';
-import { goBack } from '../../../utils/navigation';
 
 /** Voice call with the worker of a booking; `?incoming=1` when they call. Leaving ends it. */
 export default function CallRoute() {
@@ -12,11 +11,13 @@ export default function CallRoute() {
   const { id, incoming } = useLocalSearchParams<{ id: string; incoming?: string }>();
   const { bookings } = useCustomer();
   const booking = bookings.find((item) => item.id === id);
-  const { status, seconds, muted, speakerOn, answer, toggleMute, toggleSpeaker } = useCall(
+  const allowed = booking?.status === 'confirmed' && booking.job.stage !== 'completed';
+  const { status, seconds, muted, speakerOn, answer, end, toggleMute, toggleSpeaker } = useCall(
+    allowed ? id : null,
     incoming === '1',
     booking?.worker.phone,
   );
-  if (!booking) return <Redirect href="/bookings" />;
+  if (!booking || !allowed) return <Redirect href="/bookings" />;
 
   return (
     <CallScreen
@@ -29,7 +30,7 @@ export default function CallRoute() {
       onToggleMute={toggleMute}
       onToggleSpeaker={toggleSpeaker}
       onAnswer={answer}
-      onEnd={goBack}
+      onEnd={end}
     />
   );
 }

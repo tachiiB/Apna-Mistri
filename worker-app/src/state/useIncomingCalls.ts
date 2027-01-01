@@ -1,19 +1,25 @@
+import { useCallConnection } from '@apna-mistri/calls';
 import { router, usePathname } from 'expo-router';
 import { useEffect, useEffectEvent, useRef } from 'react';
 import { Keyboard } from 'react-native';
 
-import { isDemoMode } from '../services/apiConfig';
+import { getApiBaseUrl, isDemoMode } from '../services/apiConfig';
+import { useAuth } from './AuthProvider';
 import { useWorker } from './WorkerProvider';
 
 /**
  * BACKEND(calls), demo only: the customer calls once, this long after the worker has
- * departed. Replace the timer with the calling service's event and open the same route.
+ * departed. Real invites open the same route through the call connection.
  */
 const DEMO_CALL_AFTER_MS = 8000;
 
 /** Opens the call screen when a customer calls, whatever screen the worker is on. */
 export function useIncomingCalls() {
   const { bookings, sessionFor } = useWorker();
+  const { accessToken } = useAuth();
+  useCallConnection(getApiBaseUrl(), isDemoMode() ? null : accessToken, id =>
+    bookings.some(b => b.id === id) && sessionFor(id).stage !== 'completed' ? id : null,
+  );
   const pathname = usePathname();
   const called = useRef(new Set<string>());
   const callerId = bookings.find(({ id }) => sessionFor(id).stage === 'departed')?.id;
@@ -27,7 +33,7 @@ export function useIncomingCalls() {
   });
 
   useEffect(() => {
-    // Real incoming calls arrive on the phone itself; only the demo rings here.
+    // The original timed incoming call is exclusive to the demo.
     if (!callerId || !isDemoMode()) return;
     const timer = setTimeout(() => ring(callerId), DEMO_CALL_AFTER_MS);
     return () => clearTimeout(timer);

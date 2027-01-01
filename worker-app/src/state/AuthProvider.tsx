@@ -22,6 +22,7 @@ type AuthState = {
   /** The saved session is still being checked. */
   restoring: boolean;
   signedIn: boolean;
+  accessToken: string | null;
   /** Kept until the worker logs in again or leaves Login: the root layout opens Login for it. */
   sessionEnd: SessionEnd | null;
   clearSessionEnd: () => void;
@@ -129,7 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearSessionEnd = useCallback(() => setSessionEnd(null), []);
 
   const value = useMemo<AuthState>(
-    () => ({ restoring, signedIn: session !== null, sessionEnd, clearSessionEnd, login, logout }),
+    () => ({ restoring, signedIn: session !== null, accessToken: session?.accessToken ?? null, sessionEnd, clearSessionEnd, login, logout }),
     [restoring, session, sessionEnd, clearSessionEnd, login, logout],
   );
   return <AuthContext value={value}>{children}</AuthContext>;

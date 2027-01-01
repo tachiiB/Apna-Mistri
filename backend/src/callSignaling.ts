@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { WebSocket, WebSocketServer } from 'ws';
 import { verifyAccessToken, type TokenIdentity } from './authCore.js';
@@ -23,6 +23,22 @@ function audio(s: unknown): s is string {
   if (!text(s, 48000) || !/^v=0\r?\n/.test(s)) return false;
   const media = s.split(/\r?\n/).filter(line => line.startsWith('m='));
   return media.length === 1 && media[0].startsWith('m=audio ');
+}
+
+// Issue short-lived coturn REST credentials only on acceptance. The secret stays here.
+function iceServers() {
+  const urls = (process.env.CALL_ICE_URLS ?? '').split(',').map(url => url.trim());
+  const stun = urls.filter(url => /^stuns?:[^@\s]+$/i.test(url));
+  const turn = urls.filter(url => /^turns?:[^@\s]+$/i.test(url));
+  const secret = process.env.CALL_TURN_SECRET;
+  const servers: { urls: string[]; username?: string; credential?: string }[] = [];
+  if (stun.length) servers.push({ urls: stun });
+  if (turn.length && secret) {
+    const username = Math.floor(Date.now() / 1000 + 3600) + ':' + randomUUID();
+    const credential = createHmac('sha1', secret).update(username).digest('base64');
+    servers.push({ urls: turn, username, credential });
+  }
+  return servers;
 }
 
 // Dedicated authenticated sockets keep call frames out of the booking event stream.
@@ -97,8 +113,8 @@ export function callSockets(db: DatabaseSync, ringMs = 30000) {
       if (m.type === 'call:accept') {
         current.state = 'accepted';
         current.deadline = Date.now() + 30000;
-        send(p, 'accepted', ids);
-        return send(target, 'accepted', ids);
+        send(p, 'accepted', { ...ids, iceServers: iceServers() });
+        return send(target, 'accepted', { ...ids, iceServers: iceServers() });
       }
     }
     if (m.type === 'call:offer' && caller && current.state === 'accepted' && audio(m.sdp)) {
