@@ -1,12 +1,12 @@
-import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useEffectEvent, useMemo, useState, type ReactNode } from 'react';
 
 import { t } from '../i18n';
 import type { Booking } from '../data/bookings';
-import type { AppNotification } from '../data/notifications';
+import { isAdminNotice, type AppNotification } from '../data/notifications';
 import { sampleProfile, type CustomerProfile } from '../data/profile';
-import { describeQuery, type SupportQuery } from '../data/support';
-import { profileApi, setCustomerCoords } from '../services/customerBackend';
-import { connectLiveEvents } from '../services/liveEvents';
+import { ADMIN_SUPPORT_NAME, describeQuery, type SupportQuery } from '../data/support';
+import { getServerBookingId, profileApi, setCustomerCoords } from '../services/customerBackend';
+import { connectLiveEvents, type ServerEvent } from '../services/liveEvents';
 import { loadCustomerData } from '../services/loadCustomerData';
 import { useRecords } from './hooks';
 import { dedupe, loadNotifications, saveNotifications } from '../services/notificationStore';
@@ -72,9 +72,13 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!accountId || hydratedFor === accountId) return;
     const saved = loadNotifications<AppNotification>('customer', accountId);
-    // Hydration from on-device storage.
+    // A replay can race profile loading. Keep the saved read state for that admin ID.
+    const savedIds = new Set(saved.map(item => item.id));
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setReceived((items) => dedupe([...items, ...saved]));
+    setReceived((items) => dedupe([
+      ...items.filter(item => !isAdminNotice(item.targetId) || !savedIds.has(item.id)),
+      ...saved,
+    ]));
     setHydratedFor(accountId);
   }, [accountId, hydratedFor]);
   useEffect(() => {
@@ -88,8 +92,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const add = useCallback(
     (item: NewNotification & Pick<AppNotification, 'targetId' | 'bookingType' | 'about'>) => {
-      const fingerprint = `${item.targetId}|${item.title}|${item.text}`;
-      const added = { ...item, id: `n-${fingerprint}`, sentAt: Date.now(), unread: true };
+      const id = isAdminNotice(item.targetId)
+        ? item.targetId
+        : `n-${item.targetId}|${item.title}|${item.text}`;
+      const added = { ...item, id, sentAt: Date.now(), unread: true };
       setReceived((items) => dedupe([added, ...items]));
       // BACKEND(push-alerts): the banner only works while the app is open.
       setAlertId(added.id);
@@ -98,22 +104,20 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   );
   const notify: Notify = useCallback(
     ({ id, type, worker, category }, item) =>
-      add({ ...item, targetId: id, bookingType: type, about: `${worker.name} · ${t(category)}` }),
+      add({ ...item, targetId: getServerBookingId(id), bookingType: type, about: `${worker.name} · ${t(category)}` }),
     [add],
   );
   const notifySupport: NotifySupport = useCallback(
     (query, item) =>
-      add({ ...item, targetId: query.id, bookingType: null, about: describeQuery(query) }),
+      add({
+        ...item,
+        targetId: isDemoMode() ? query.id : query.referenceId ?? query.id,
+        bookingType: null,
+        about: describeQuery(query),
+      }),
     [add],
   );
   const dismissAlert = useCallback(() => setAlertId(null), []);
-  const markTargetRead = useCallback(
-    (targetId: string) =>
-      setReceived((items) =>
-        items.map((item) => (item.targetId === targetId ? { ...item, unread: false } : item)),
-      ),
-    [],
-  );
   const markAllRead = useCallback(
     () => setReceived((items) => items.map((item) => ({ ...item, unread: false }))),
     [],
@@ -144,11 +148,21 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
   }, [addBookingRecord, addSupportRecord, readBookingRecord, readSupportRecord]);
 
+  const onAdminNotice = useEffectEvent(({ payload }: ServerEvent) => {
+    const { id, title, body } = payload ?? {};
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 ||
+        typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) return;
+    const targetId = 'admin-notice-' + id;
+    if (received.some(item => item.targetId === targetId)) return;
+    add({ targetId, bookingType: null, icon: 'bell-outline', title, text: body, about: ADMIN_SUPPORT_NAME });
+  });
+
   // A confirmed job update can reach this socket even if the HTTP reply is lost.
   const { applyWorkerEvent, applyWorkerMessage } = flow;
   useEffect(
     () =>
       connectLiveEvents((event) => {
+        if (event.type === 'notification' && event.actor === 'admin') return onAdminNotice(event);
         if (event.actor === 'customer') {
           if (event.type !== 'booking:update') return;
           if (event.event === 'missed_time' || event.event === 'refuse_time' || event.event === 'propose_time') {
@@ -167,8 +181,39 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     [applyWorkerEvent, applyWorkerMessage, applyJobEvent, applyWorkerLocation, applySupportStatus, applyAdminMessage],
   );
 
-  const targets = new Set([...store.records, ...supportStore.records].map(({ id }) => id));
-  const notifications = received.filter(({ targetId }) => targets.has(targetId));
+  // Persist server IDs. Only expose the current screen IDs of records the customer still has.
+  const resolveTarget = useMemo(() => {
+    const bookings = new Map<string, string>();
+    const queries = new Map<string, string>();
+    for (const { id, originalRequestId } of store.records) {
+      bookings.set(id, id);
+      bookings.set(getServerBookingId(id), id);
+      if (originalRequestId) bookings.set(originalRequestId, id);
+    }
+    for (const { id, referenceId } of supportStore.records) {
+      queries.set(id, id);
+      if (referenceId) queries.set(referenceId, id);
+    }
+    return ({ targetId, bookingType, about }: AppNotification) => {
+      if (bookingType !== null) return bookings.get(targetId);
+      if (isAdminNotice(targetId)) return targetId;
+      if (queries.has(targetId)) return queries.get(targetId);
+      // Older support alerts kept the exact ticket reference only in describeQuery().
+      const ref = /^query-\d+-\d+$/.test(targetId) && / · (SUP-[A-Z0-9]+)$/.exec(about);
+      return ref ? queries.get(ref[1]) : undefined;
+    };
+  }, [store.records, supportStore.records]);
+  const markTargetRead = useCallback(
+    (targetId: string) =>
+      setReceived((items) =>
+        items.map((item) => (resolveTarget(item) === targetId ? { ...item, unread: false } : item)),
+      ),
+    [resolveTarget],
+  );
+  const notifications = useMemo(() => received.flatMap(item => {
+    const targetId = resolveTarget(item);
+    return targetId ? [{ ...item, targetId }] : [];
+  }), [received, resolveTarget]);
   const unread = notifications.filter((item) => item.unread);
 
   return (

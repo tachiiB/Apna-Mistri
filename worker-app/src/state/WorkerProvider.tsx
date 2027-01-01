@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { t } from '../i18n';
@@ -119,7 +119,9 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     const request = requestsRef.current.find(({ id }) => id === item.targetId);
     const added: AppNotification = {
       ...item,
-      id: `n-${item.targetId}|${item.kind}|${item.title}`,
+      id: item.targetId.startsWith('admin-notice-')
+        ? item.targetId
+        : `n-${item.targetId}|${item.kind}|${item.title}`,
       bookingType: isSupportKind(item.kind)
         ? null
         : bookingTypeOf(request ? request.slot !== null : true),
@@ -332,12 +334,22 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
   ]);
   useEffect(() => { refreshRef.current = () => void refresh(); }, [refresh]);
 
+  const onAdminNotice = useEffectEvent(({ payload }: ServerEvent) => {
+    const { id, title, body } = payload ?? {};
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 ||
+        typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) return;
+    const targetId = 'admin-notice-' + id;
+    if (notifications.some(item => item.targetId === targetId)) return;
+    notify({ kind: 'supportMessage', title, lines: [{ text: body }], action: t('Notifications'), targetId });
+  });
+
   useEffect(() => {
     if (demo) return;
     // Initial server sync; state updates land after the network replies.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
     const onEvent = (event: ServerEvent) => {
+      if (event.type === 'notification' && event.actor === 'admin') return onAdminNotice(event);
       if (
         event.type === 'booking:update' ||
         event.type === 'booking:created' ||

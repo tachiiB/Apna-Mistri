@@ -1,4 +1,5 @@
-import { useLanguage } from '../../i18n';
+import { isAdminNotice } from '../../data/notifications';
+import { t, useLanguage } from '../../i18n';
 import { openLabel } from '../../data/bookingStatus';
 import { NotificationsScreen } from '../../screens/NotificationsScreen';
 import { useCustomer } from '../../state/CustomerProvider';
@@ -15,7 +16,9 @@ export default function NotificationsRoute() {
     <NotificationsScreen
       notifications={notifications}
       unreadChats={useUnreadChatCount()}
-      actionOf={({ targetId }) => openLabel(bookings.find(({ id }) => id === targetId))}
+      actionOf={({ targetId }) =>
+        isAdminNotice(targetId) ? t('Notifications') : openLabel(bookings.find(({ id }) => id === targetId))
+      }
       onBack={goBack}
       onMarkAllRead={markAllRead}
       onOpen={(item) => openNotification(item)}

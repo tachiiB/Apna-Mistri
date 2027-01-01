@@ -7,7 +7,7 @@ import type { BookingType } from './bookingType';
  */
 export type AppNotification = {
   id: string;
-  /** The booking or support query it is about. */
+  /** The booking, support query or standalone admin notice it is about. */
   targetId: string;
   /** Null when it is from Admin Support, not about a booking. */
   bookingType: BookingType | null;
@@ -21,3 +21,5 @@ export type AppNotification = {
   /** Until the customer opens what it is about. */
   unread: boolean;
 };
+
+export const isAdminNotice = (targetId: string) => targetId?.startsWith('admin-notice-');

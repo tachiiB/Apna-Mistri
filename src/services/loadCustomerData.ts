@@ -80,6 +80,9 @@ async function toBooking(row: ServerBookingRow): Promise<Booking> {
   );
   return {
     id: localId,
+    originalRequestId: row.mode === 'scheduled'
+      ? /^customer-(booking-\d+-\d+)$/.exec(str(row.idempotency_key))?.[1]
+      : undefined,
     type: row.mode === 'urgent' ? 'urgent' : 'scheduled',
     status,
     worker,
