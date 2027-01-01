@@ -1,3 +1,5 @@
+import { JobMap } from '@apna-mistri/job-map';
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Image, View } from 'react-native';
 
@@ -67,23 +69,25 @@ export function BookingSummaryCard({
 }
 
 /** Map of the job's area, shown once the worker has arrived. */
-export function ArrivalMapCard({ location }: { location: string }) {
+export function ArrivalMapCard({ location, destination }: { location: string; destination?: Coordinates }) {
   const area = firstPart(location);
   return (
     <View style={[styles.card, styles.map]}>
-      <View style={styles.mapArea}>
-        <Image
-          source={require('../../../assets/worker/map.jpg')}
-          style={styles.mapImage}
-          resizeMode="cover"
-          accessibilityLabel={t('Map of {area}', { area })}
-        />
-        <View style={styles.mapPin}>
-          <PinIcon size={14} />
-          <AppText weight="semibold" style={styles.mapLabel}>
-            {area}
-          </AppText>
-        </View>
+      <View pointerEvents="none" style={styles.mapArea}>
+        <JobMap destination={destination}>
+          <Image
+            source={require('../../../assets/worker/map.jpg')}
+            style={styles.mapImage}
+            resizeMode="cover"
+            accessibilityLabel={t('Map of {area}', { area })}
+          />
+          <View style={styles.mapPin}>
+            <PinIcon size={14} />
+            <AppText weight="semibold" style={styles.mapLabel}>
+              {area}
+            </AppText>
+          </View>
+        </JobMap>
         <View style={styles.mapChip}>
           <View style={styles.mapDot} />
           <AppText weight="semibold" style={styles.mapChipText}>

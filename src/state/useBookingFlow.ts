@@ -307,6 +307,7 @@ export function useBookingFlow(
               category: booking.category,
               mode: booking.type,
               location: booking.location,
+              ...booking.search.coords,
               slotDay: booking.slot.day,
               slotFrom: booking.slot.from,
               slotTo: booking.slot.to,

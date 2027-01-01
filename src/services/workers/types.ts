@@ -1,3 +1,4 @@
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import type { Category } from '../../data/categories';
 import type { NearbyWorker } from '../../data/workers';
 import type { TimeSlot } from '../../utils/bookingTimes';
@@ -9,7 +10,7 @@ export type WorkersApi = {
    * distances and the order; the app shows the list as it comes. Rejects when the server cannot be
    * reached.
    */
-  findNearby: (search: { category: Category; location: string; description?: string }) => Promise<NearbyWorker[]>;
+  findNearby: (search: { category: Category; location: string; coords?: Coordinates; description?: string }) => Promise<NearbyWorker[]>;
   /** The worker's really-free one-hour slots that day (booked ones removed by the server). */
   freeSlots: (workerId: string, day: string) => Promise<TimeSlot[]>;
 };

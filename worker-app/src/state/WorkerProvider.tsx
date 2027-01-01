@@ -111,7 +111,6 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
   const [serverBookings, setServerBookings] = useState<Booking[]>(demo ? sampleBookings : []);
   const requestsRef = useRef(requests);
   useEffect(() => { requestsRef.current = requests; }, [requests]);
-  const profileCoordsRef = useRef<{ latitude: number; longitude: number } | null>(null);
   const knownRequestIds = useRef<Set<string> | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -170,7 +169,6 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     notify,
     recordPayment,
     scheduleRefresh,
-    () => profileCoordsRef.current,
   );
   const { queries, supportActions, replaceQueries, patchQuery } = useSupportFlow(
     notify,
@@ -199,9 +197,6 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
       if (data.name) setProfile(data);
       if (data.availability) setAvailability(data.availability);
       if (data.online !== undefined) setOnlineState(data.online);
-      if (data.latitude !== undefined && data.longitude !== undefined) {
-        profileCoordsRef.current = { latitude: data.latitude, longitude: data.longitude };
-      }
     }
 
     const nextRequests: BookingRequest[] = [];
@@ -221,7 +216,11 @@ export function WorkerProvider({ children }: { children: ReactNode }) {
     if (bookResult.status === 'fulfilled') {
       for (const { booking, session, requestSession } of bookResult.value) {
         nextBookings.push(booking);
-        nextJobs[booking.id] = { ...session, sent: jobsRef.current[booking.id]?.sent ?? [] };
+        const current = jobsRef.current[booking.id];
+        nextJobs[booking.id] = {
+          ...session, sent: current?.sent ?? [],
+          workerLocation: current?.workerLocation ?? session.workerLocation,
+        };
         if (!nextSessions[booking.id]) {
           nextSessions[booking.id] = {
             ...requestSession,

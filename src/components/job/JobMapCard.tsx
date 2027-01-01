@@ -1,6 +1,7 @@
-import { memo, useState, type ComponentType } from 'react';
+import { JobMap } from '@apna-mistri/job-map';
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
+import { memo, useState } from 'react';
 import { Image, Modal, Pressable, View, type ImageSourcePropType } from 'react-native';
-import { WebView, type WebViewProps } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { G, Path } from 'react-native-svg';
 
@@ -9,7 +10,6 @@ import { DEMO_TRIP_MS, stageIndex, type Job } from '../../data/job';
 import { firstName, type Worker } from '../../data/workers';
 import { useNow } from '../../state/hooks';
 import { isDemoMode } from '../../services/demoMode';
-import { getCustomerCoords } from '../../services/customerBackend';
 import { colors, createStyles, radii, scale } from '../../theme';
 import { AppText } from '../AppText';
 import { MdIcon } from '../MdIcon';
@@ -237,39 +237,15 @@ function TripMap({ shape, progress, moving, workerAvatar, location }: TripMapPro
   );
 }
 
-
-const NativeWebView = WebView as unknown as ComponentType<WebViewProps>;
-type Coord = { latitude: number; longitude: number };
-/** Real OpenStreetMap tiles (attribution in-map); drawn TripMap stays the offline fallback. */
-function RealTripMap({ worker, customer, onFail }: { worker: Coord; customer: Coord | null; onFail: () => void }) {
-  const pts = customer ? [worker, customer] : [worker];
-  const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <style>html,body,#map{margin:0;width:100%;height:100%}</style></head><body><div id="map"></div><script>
-  var pts=${JSON.stringify(pts.map((c) => [c.latitude, c.longitude]))};
-  var map=L.map('map',{zoomControl:false,attributionControl:true});
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
-  pts.forEach(function(p,i){L.circleMarker(p,{radius:9,color:'#fff',weight:2,fillColor:i?'#b7791f':'#1a7f4b',fillOpacity:1}).addTo(map);});
-  if(pts.length>1){map.fitBounds(pts,{padding:[28,28]});}
-  else map.setView(pts[0],15);
-  </script></body></html>`;
-  return <NativeWebView originWhitelist={['*']} source={{ html }} javaScriptEnabled onError={onFail} onHttpError={onFail} style={styles.fill} />;
-}
-
-type Props = { job: Job; worker: Worker; location: string };
+type Props = { job: Job; worker: Worker; location: string; destination?: Coordinates };
 
 /**
  * Where the worker is: live on the way, then at the door, and a low strip once the work has
  * started. Opens full screen when tapped.
  */
-export function JobMapCard({ job, worker, location }: Props) {
+export function JobMapCard({ job, worker, location, destination }: Props) {
   const insets = useSafeAreaInsets();
   const [expanded, setExpanded] = useState(false);
-  const [tilesFailed, setTilesFailed] = useState(false);
-  const customerCoords = getCustomerCoords();
-  const workerCoords = job.workerLocation ?? (stageIndex(job.stage) >= stageIndex('arrived') ? customerCoords : null);
-  const showReal = !tilesFailed && !isDemoMode() && workerCoords !== null;
   const progress = useTripProgress(job);
   const close = () => setExpanded(false);
 
@@ -286,7 +262,11 @@ export function JobMapCard({ job, worker, location }: Props) {
   ) : (
     <MdIcon name="map-marker" size={16} color={colors.green} />
   );
-  const map = { progress, moving, workerAvatar: worker.avatar, location };
+  const map = (shape: TripMapProps['shape']) => {
+    const fallback = <TripMap shape={shape} progress={progress} moving={moving} workerAvatar={worker.avatar} location={location} />;
+    if (isDemoMode()) return fallback;
+    return <JobMap destination={destination} worker={moving ? job.workerLocation : null}>{fallback}</JobMap>;
+  };
 
   return (
     <>
@@ -306,8 +286,8 @@ export function JobMapCard({ job, worker, location }: Props) {
           </AppText>
           <ExpandIcon size={13.6} />
         </View>
-        <View style={[styles.map, started && styles.strip]}>
-          {showReal && workerCoords ? <RealTripMap worker={workerCoords} customer={customerCoords} onFail={() => setTilesFailed(true)} /> : <TripMap shape={started ? 'strip' : 'card'} {...map} />}
+        <View pointerEvents="none" style={[styles.map, started && styles.strip]}>
+          {map(started ? 'strip' : 'card')}
         </View>
       </Pressable>
 
@@ -319,7 +299,7 @@ export function JobMapCard({ job, worker, location }: Props) {
         onRequestClose={close}
       >
         <View style={styles.fullScreen}>
-          {showReal && workerCoords ? <RealTripMap worker={workerCoords} customer={customerCoords} onFail={() => setTilesFailed(true)} /> : <TripMap shape="full" {...map} />}
+          {map('full')}
           <View style={[styles.bar, { marginTop: insets.top + scale(8) }]}>
             {icon}
             <View style={styles.barText}>

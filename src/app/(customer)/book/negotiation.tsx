@@ -25,7 +25,7 @@ function Negotiation({ worker, category }: { worker: Worker; category: Category 
   const {
     messages, notice, movedTo, counterPkr, agreed, workerOfferPkr, getServerBookingId, getMessages,
     send, offer, confirmOnServer, endOnServer,
-  } = useNegotiation(worker, { category, location, slot, description, watchTalk });
+  } = useNegotiation(worker, { category, location, coords: search.coords, slot, description, watchTalk });
   if (movedTo) return <Redirect href={`/booking/${movedTo}`} />;
 
   const confirm = async (amountPkr: number) => {

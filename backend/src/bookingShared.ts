@@ -9,6 +9,11 @@ export const CATEGORIES = ['Plumber','Electrician','Carpenter','Painter','AC Tec
 export const validPrice = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= MIN_COUNTER_PKR;
 
+export function validCoordinates(latitude: unknown, longitude: unknown) {
+  return typeof latitude === 'number' && Math.abs(latitude) <= 90 &&
+    typeof longitude === 'number' && Math.abs(longitude) <= 180;
+}
+
 export type BookingRow = Record<string, unknown> & {
   id: string;
   customer_id: string;
@@ -109,8 +114,7 @@ export function applyWorkerEvent(
   if (event === 'send_time' && (!day || !from || !to)) {
     return { status: 400, body: { error: 'day, from, to are required' } };
   }
-  if (event === 'location' && (typeof latitude !== 'number' || typeof longitude !== 'number' ||
-      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)) {
+  if (event === 'location' && !validCoordinates(latitude, longitude)) {
     return { status: 400, body: { error: 'Valid latitude and longitude are required' } };
   }
   // State guards: price first, then time; job steps in order.

@@ -1,3 +1,4 @@
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
@@ -26,6 +27,7 @@ export type NegotiationContext = {
   watchTalk?: (talk: UrgentTalk) => () => void;
   category: Category;
   location: string;
+  coords?: Coordinates;
   slot: TimeSlot;
   description: string;
 };
@@ -163,6 +165,7 @@ export function useNegotiation(worker: Worker, context: NegotiationContext) {
       category: context.category,
       mode: 'urgent',
       location: context.location,
+      ...context.coords,
       slotDay: context.slot.day,
       slotFrom: context.slot.from,
       slotTo: context.slot.to,

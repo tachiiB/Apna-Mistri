@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { validCoordinates } from '../bookingShared.js';
 import { DatabaseSync } from 'node:sqlite';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
@@ -114,7 +115,7 @@ export function createAuthRouter(db: DatabaseSync): Router {
   // Customer Profile Read & Update (BACKEND(sample-data))
   router.get('/profile', requireAuth, (req: AuthedRequest, res) => {
     const row = db
-      .prepare('SELECT id, full_name, email, phone, address, latitude, longitude, profile_photo, language_pref FROM customers WHERE id = ?')
+      .prepare('SELECT id, full_name, email, phone, address, latitude, longitude, has_pin, profile_photo, language_pref FROM customers WHERE id = ?')
       .get(req.customerId!);
     if (!row) {
       res.status(404).json({ error: 'Customer not found' });
@@ -131,20 +132,26 @@ export function createAuthRouter(db: DatabaseSync): Router {
       longitude?: number;
       languagePref?: string;
     };
+    const hasPin = latitude !== undefined || longitude !== undefined;
+    if (hasPin && !validCoordinates(latitude, longitude)) {
+      res.status(400).json({ error: 'Valid latitude and longitude are required' });
+      return;
+    }
     if (fullName?.trim()) {
       db.prepare('UPDATE customers SET full_name = ? WHERE id = ?').run(fullName.trim(), req.customerId!);
     }
-    if (address?.trim()) {
-      db.prepare('UPDATE customers SET address = ? WHERE id = ?').run(address.trim(), req.customerId!);
-    }
-    if (typeof latitude === 'number' && typeof longitude === 'number') {
-      db.prepare('UPDATE customers SET latitude = ?, longitude = ? WHERE id = ?').run(latitude, longitude, req.customerId!);
+    if (hasPin) {
+      db.prepare('UPDATE customers SET address = COALESCE(?, address), latitude = ?, longitude = ?, has_pin = 1 WHERE id = ?')
+        .run(address?.trim() || null, latitude!, longitude!, req.customerId!);
+    } else if (address?.trim()) {
+      db.prepare('UPDATE customers SET address = ?, has_pin = 0 WHERE id = ? AND address <> ?')
+        .run(address.trim(), req.customerId!, address.trim());
     }
     if (languagePref === 'en' || languagePref === 'ur') {
       db.prepare('UPDATE customers SET language_pref = ? WHERE id = ?').run(languagePref, req.customerId!);
     }
     const updated = db
-      .prepare('SELECT id, full_name, email, phone, address, latitude, longitude, language_pref FROM customers WHERE id = ?')
+      .prepare('SELECT id, full_name, email, phone, address, latitude, longitude, has_pin, language_pref FROM customers WHERE id = ?')
       .get(req.customerId!);
     res.json(updated);
   });

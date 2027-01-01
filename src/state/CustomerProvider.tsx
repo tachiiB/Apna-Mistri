@@ -1,3 +1,4 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import { createContext, use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { t } from '../i18n';
@@ -7,7 +8,7 @@ import { sampleProfile, type CustomerProfile } from '../data/profile';
 import { ADMIN_SUPPORT_NAME, describeQuery, type SupportQuery } from '../data/support';
 import {
   customerDataApi, getLocalBookingId, getServerBookingId, profileApi, registerServerBooking,
-  setCustomerCoords, setServerBookingId, type ServerBookingRow,
+  setServerBookingId, type ServerBookingRow,
 } from '../services/customerBackend';
 import { connectLiveEvents, type ServerEvent } from '../services/liveEvents';
 import { bookingFromRow, loadCustomerData, scheduledRequestId } from '../services/loadCustomerData';
@@ -59,14 +60,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .then((p) => {
         if (p) {
           if (p.id) setAccountId(p.id);
-          if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
-            setCustomerCoords({ latitude: p.latitude, longitude: p.longitude });
-          }
           setProfile((prev) => ({
             ...prev,
             name: p.full_name,
             phone: p.phone,
             address: p.address,
+            coords: p.has_pin ? coordinates(p.latitude, p.longitude) : undefined,
             photoUri: p.profile_photo || null,
           }));
         }
@@ -92,7 +91,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const saveProfile = useCallback((next: CustomerProfile) => {
     setProfile(next);
-    profileApi.save(next.name, next.address).catch(() => {});
+    profileApi.save(next.name, next.address, next.coords).catch(() => {});
   }, []);
 
   const add = useCallback(

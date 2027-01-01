@@ -21,21 +21,22 @@ type Props = {
   category: Category | null;
   /** The customer's saved address. */
   address: string;
+  coords?: Search['coords'];
   /** Continues this search instead of starting an empty one. */
   resumed: Search | null;
   children: ReactNode;
 };
 
 /** One search. It starts with the booking flow and is gone when the flow closes. */
-export function SearchProvider({ type, category, address, resumed, children }: Props) {
-  const [search, setSearch] = useState<Search>(() => {
+export function SearchProvider({ type, category, address, coords, resumed, children }: Props) {
+  // The saved profile can finish loading after this screen mounts.
+  const [draft, setSearch] = useState<Omit<Search, 'location'> & { location?: string }>(() => {
     if (resumed) return resumed;
     const now = new Date();
     const tomorrow = bookableDays(now)[1];
     return {
       type,
       category,
-      location: address,
       urgentWindow: urgentWindows(now)[0],
       date: tomorrow,
       scheduledWindow: { day: formatDay(tomorrow), from: '10:00 AM', to: '12:00 PM' },
@@ -48,6 +49,11 @@ export function SearchProvider({ type, category, address, resumed, children }: P
     };
   });
 
+  const search: Search = {
+    ...draft,
+    location: draft.location ?? address,
+    coords: draft.location === undefined ? coords : draft.coords,
+  };
   const update = (changes: Partial<Search>) =>
     setSearch((current) => {
       const next = { ...current, ...changes };

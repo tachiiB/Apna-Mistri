@@ -1,3 +1,4 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import type { Booking } from '../data/bookings';
 import type { Earnings } from '../data/earnings';
 import type { ChatMessage, JobSession, JobStage } from '../data/job';
@@ -160,8 +161,7 @@ export function mapRequest(row: Row): BookingRequest {
     customerSince: num(row, 'customer_since', 'customerSince'),
     firstMessage: str(row, 'firstMessage', 'first_message', 'message') ?? '',
     customerPhone: str(row, 'customer_phone', 'customerPhone', 'phone'),
-    latitude: num(row, 'latitude', 'lat'),
-    longitude: num(row, 'longitude', 'lng', 'lon'),
+    ...(row.has_pin ? coordinates(num(row, 'latitude', 'lat'), num(row, 'longitude', 'lng', 'lon')) : undefined),
   };
 }
 
@@ -279,6 +279,7 @@ export function mapJobSession(row: Row): JobSession {
     stage,
     startRequested: bool(row, 'start_requested', 'startRequested') ?? false,
     departedAt: departedAt ?? null,
+    workerLocation: coordinates(row.worker_latitude, row.worker_longitude),
     startedAt: startedAtMs ? formatClock(startedAtMs) : '',
     startedDay: startedAtMs ? formatWeekday(startedAtMs) : '',
     elapsed,

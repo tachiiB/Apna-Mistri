@@ -19,11 +19,11 @@ export default function HomeRoute() {
     if (isDemoMode()) return;
     let live = true;
     workersApi
-      .findNearby({ category: 'Plumber', location: profile.address })
+      .findNearby({ category: 'Plumber', location: profile.address, coords: profile.coords })
       .then((rows) => live && setNearby(rows.map((n) => n.worker)))
       .catch(() => live && setNearby([]));
     return () => { live = false; };
-  }, [profile.address]);
+  }, [profile.address, profile.coords]);
   return (
     <HomeScreen
       workers={nearby}

@@ -114,7 +114,7 @@ export function BookingChatScreen({
               key: `${stage}-${job.startRequested}`,
               content: (
                 <>
-                  <JobMapCard job={job} worker={worker} location={location} />
+                  <JobMapCard destination={booking.search.coords} job={job} worker={worker} location={location} />
                   {stageCard()}
                 </>
               ),

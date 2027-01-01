@@ -1,3 +1,4 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import { useMemo, useRef } from 'react';
 
 import { t } from '../i18n';
@@ -6,7 +7,7 @@ import { DEMO_TRIP_MS, jobSeconds, type ChatMessage, type Job } from '../data/jo
 import { firstName } from '../data/workers';
 import { formatClock, formatDuration } from '../utils/format';
 import {
-  bookingsApi, getCustomerCoords, getLocalBookingId, getServerBookingId, isLiveBooking,
+  bookingsApi, getLocalBookingId, getServerBookingId, isLiveBooking,
   type ServerBookingRow,
 } from '../services/customerBackend';
 import { isDemoMode } from '../services/demoMode';
@@ -210,17 +211,16 @@ export function useJobFlow({ read, patch }: Records<Booking>, notify: Notify) {
         const id = getLocalBookingId(String(serverEvent.payload?.bookingId ?? ''));
         const booking = id ? read(id) : undefined;
         if (!id || booking?.status !== 'confirmed') return;
-        const latitude = Number(serverEvent.payload?.latitude);
-        const longitude = Number(serverEvent.payload?.longitude);
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
-        const home = getCustomerCoords();
+        const point = coordinates(serverEvent.payload?.latitude, serverEvent.payload?.longitude);
+        if (!point) return;
+        const site = booking.search.coords;
         let { tripProgress, tripStartKm } = booking.job;
-        if (home) {
-          const km = haversineKm(latitude, longitude, home.latitude, home.longitude);
+        if (site) {
+          const km = haversineKm(point.latitude, point.longitude, site.latitude, site.longitude);
           if (tripStartKm === null || km > tripStartKm) tripStartKm = Math.max(km, 0.05);
           tripProgress = Math.min(Math.max(1 - km / tripStartKm, 0), 1) * 0.9;
         }
-        update(id, { workerLocation: { latitude, longitude }, tripProgress, tripStartKm });
+        update(id, { workerLocation: point, tripProgress, tripStartKm });
       },
     };
   }, [later, notify, patch, read]);

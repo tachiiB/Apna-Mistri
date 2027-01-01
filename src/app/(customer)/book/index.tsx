@@ -21,6 +21,7 @@ export default function SetupRoute() {
         const nearby = await workersApi.findNearby({
           category: search.category,
           location: search.location || profile.address,
+          coords: search.coords,
           description,
         });
         update({ description, offers: nearby.length ? nearby.map((n) => n.worker) : isDemoMode() ? sampleWorkers : [] });
@@ -38,6 +39,7 @@ export default function SetupRoute() {
     <SetupScreen
       search={search}
       savedAddress={profile.address}
+      savedCoords={profile.coords}
       onChange={update}
       onBack={goBack}
       onSearch={startSearch}

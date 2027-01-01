@@ -1,3 +1,4 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import { useEffect, useRef } from 'react';
 import {
   KeyboardAvoidingView,
@@ -10,6 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { t, tDay } from '../i18n';
+import { isDemoMode } from '../services/apiConfig';
 import { ActionCard } from '../components/ActionCard';
 import { AppText } from '../components/AppText';
 import { BookingTypeTag } from '../components/BookingTypeTag';
@@ -82,6 +84,7 @@ export function JobChatScreen({
   onRequestCompletion,
 }: Props) {
   const { stage } = session;
+  const destination = isDemoMode() ? undefined : coordinates(booking.latitude, booking.longitude);
   const avatar = booking.chatAvatar ?? booking.avatar;
   const day = tDay(booking.date.split(',')[0]);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -182,6 +185,8 @@ export function JobChatScreen({
             <View style={styles.status}>
               <EnRouteMapCard
                 departedAt={session.departedAt}
+                destination={destination}
+                workerLocation={session.workerLocation}
                 workerAvatar={workerAvatar}
                 customerName={booking.customerName}
                 location={booking.location}
@@ -190,7 +195,7 @@ export function JobChatScreen({
           ) : null}
           {stage === 'arrived' ? (
             <View style={styles.status}>
-              <ArrivalMapCard location={booking.location} />
+              <ArrivalMapCard destination={destination} location={booking.location} />
             </View>
           ) : null}
           {stage === 'inProgress' ? (

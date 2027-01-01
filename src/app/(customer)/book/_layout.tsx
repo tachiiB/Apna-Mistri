@@ -20,6 +20,7 @@ export default function BookLayout() {
       type={type === 'scheduled' ? 'scheduled' : 'urgent'}
       category={findCategory(category)?.name ?? null}
       address={profile.address}
+      coords={profile.coords}
       resumed={request ? resumeSearch(request) : null}
     >
       <Stack

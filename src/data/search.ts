@@ -1,3 +1,4 @@
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import type { TimeSlot } from '../utils/bookingTimes';
 import type { BookingType } from './bookingType';
 import type { Category } from './categories';
@@ -8,6 +9,7 @@ export type Search = {
   type: BookingType;
   category: Category | null;
   location: string;
+  coords?: Coordinates;
   urgentWindow: TimeSlot;
   /** Day of `scheduledWindow`, for the date picker. */
   date: Date;

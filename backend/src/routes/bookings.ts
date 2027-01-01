@@ -8,6 +8,7 @@ import {
   CATEGORIES,
   MAX_MISSED_REPLIES,
   validPrice,
+  validCoordinates,
   NEW_TIME_LIMIT_MS,
   getBooking,
   notifyUrgentWorkers,
@@ -92,6 +93,11 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
       res.status(400).json({ error: 'Missing required booking fields.' });
       return;
     }
+    const hasPin = latitude !== undefined || longitude !== undefined;
+    if (hasPin && !validCoordinates(latitude, longitude)) {
+      res.status(400).json({ error: 'Valid latitude and longitude are required' });
+      return;
+    }
     if (!CATEGORIES.includes(category)) {
       res.status(400).json({ error: 'Unknown service category.' });
       return;
@@ -122,9 +128,9 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
     try {
       db.prepare(
         `INSERT INTO bookings (
-           id, customer_id, worker_id, preferred_worker_id, category, mode, location, latitude, longitude,
+           id, customer_id, worker_id, preferred_worker_id, category, mode, location, latitude, longitude, has_pin,
            slot_day, slot_from, slot_to, description, status, job_stage, fair_estimate_pkr, idempotency_key, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`,
       ).run(
         id,
         req.customerId!,
@@ -135,6 +141,7 @@ export function createBookingsRouter(db: DatabaseSync, hub: WsHub): Router {
         location,
         latitude ?? 31.512,
         longitude ?? 74.352,
+        Number(hasPin),
         slotDay,
         slotFrom,
         slotTo,

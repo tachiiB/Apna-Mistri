@@ -278,6 +278,15 @@ function addColumnIfMissing(db: DatabaseSync, table: string, column: string, ddl
 }
 
 function migrate(db: DatabaseSync) {
+  // The original NOT NULL coordinates also held area defaults for text-only addresses.
+  // Only infer legacy pins once. Explicit new pins may equal those defaults.
+  if (addColumnIfMissing(db, 'bookings', 'has_pin', 'INTEGER NOT NULL DEFAULT 0')) {
+    db.exec('UPDATE bookings SET has_pin = 1 WHERE latitude <> 31.512 OR longitude <> 74.352');
+  }
+  if (addColumnIfMissing(db, 'customers', 'has_pin', 'INTEGER NOT NULL DEFAULT 0')) {
+    db.exec('UPDATE customers SET has_pin = 1 WHERE latitude <> 31.5204 OR longitude <> 74.3587');
+  }
+
   // Worker accounts (phase 2): login + approval status + availability/goal.
   addColumnIfMissing(db, 'workers', 'email', 'TEXT');
   addColumnIfMissing(db, 'workers', 'password_hash', 'TEXT');
@@ -380,8 +389,8 @@ function seedData(db: DatabaseSync) {
     const now = new Date().toISOString();
     const demoHash = bcrypt.hashSync('demo1234', 10);
     db.prepare(`
-      INSERT INTO customers (id, full_name, email, phone, address, latitude, longitude, password_hash, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, full_name, email, phone, address, latitude, longitude, has_pin, password_hash, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run('cust-demo-1', 'Ayesha Khan', 'customer@demo.test', '03011111111', 'Gulberg III, Lahore', 31.5120, 74.3520, demoHash, now);
   }
 

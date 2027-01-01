@@ -250,9 +250,10 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     const b = req.body || {};
     try {
       db.exec('BEGIN');
-      db.prepare('UPDATE customers SET full_name=?, email=?, phone=?, address=?, city=?, status=? WHERE id=?').run(
+      const address = String(b.area ?? r.address).slice(0, 200);
+      db.prepare('UPDATE customers SET full_name=?, email=?, phone=?, address=?, has_pin=?, city=?, status=? WHERE id=?').run(
         String(b.name ?? r.full_name).slice(0, 120), String(b.email ?? r.email).slice(0, 254), String(b.phone ?? r.phone).slice(0, 40),
-        String(b.area ?? r.address).slice(0, 200), String(b.city ?? r.city ?? 'Lahore').slice(0, 120),
+        address, address === r.address ? r.has_pin : 0, String(b.city ?? r.city ?? 'Lahore').slice(0, 120),
         ['active', 'inactive'].includes(b.status) ? b.status : r.status, r.id);
       audit(db, req, 'customer.update', 'customer', r.id);
       db.exec('COMMIT');

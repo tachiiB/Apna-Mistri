@@ -265,9 +265,10 @@ export function ProfileScreen({
       {draft && choosingAddress ? (
         <LocationPicker
           location={address}
+          coords={draft.coords}
           onClose={() => setChoosingAddress(false)}
-          onConfirm={(location) => {
-            setDraft({ ...draft, address: location });
+          onConfirm={(location, coords) => {
+            setDraft({ ...draft, address: location, coords });
             setChoosingAddress(false);
           }}
         />

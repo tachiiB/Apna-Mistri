@@ -15,7 +15,7 @@ export default function WorkersRoute() {
   const { declined } = useLocalSearchParams<{ declined?: string }>();
   const { search, update } = useSearch();
   const [showDeclined, setShowDeclined] = useState(declined === '1');
-  const { result } = useNearbyWorkers(search.category, search.location);
+  const { result } = useNearbyWorkers(search.category, search);
   if (!search.category) return <Redirect href="/book" />;
 
   // Live: real nearby workers of this category. Sample workers only in demo mode.

@@ -1,3 +1,4 @@
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import type { BookingType } from '../data/bookingType';
 import type { PriceOffer } from '../data/bookings';
 import type { TimeSlot } from '../utils/bookingTimes';
@@ -46,15 +47,7 @@ export function isLiveBooking(localId: string): boolean {
   return serverBookingIds.has(localId);
 }
 
-let customerCoords: { latitude: number; longitude: number } | null = null;
-export function setCustomerCoords(coords: { latitude: number; longitude: number }) {
-  customerCoords = coords;
-}
-export function getCustomerCoords() {
-  return customerCoords;
-}
-
-export type MapPlace = { displayName: string; latitude: number; longitude: number };
+export type MapPlace = Coordinates & { displayName: string };
 
 export const mapsApi = {
   async search(query: string): Promise<MapPlace[]> {
@@ -73,22 +66,31 @@ export const mapsApi = {
   },
 };
 
+type ServerProfile = Partial<Coordinates> & {
+  id?: string;
+  full_name: string;
+  phone: string;
+  address: string;
+  has_pin: number;
+  profile_photo?: string;
+};
+
 export const profileApi = {
-  async load(): Promise<{ id?: string; full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string } | null> {
+  async load(): Promise<ServerProfile | null> {
     if (isDemoMode()) return null;
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       headers: await authHeaders(),
     });
     if (!res.ok) return null;
-    return (await res.json()) as { id?: string; full_name: string; phone: string; address: string; latitude?: number; longitude?: number; profile_photo?: string };
+    return (await res.json()) as ServerProfile;
   },
 
-  async save(fullName: string, address: string) {
+  async save(fullName: string, address: string, coords?: Coordinates) {
     if (isDemoMode()) return null;
     const res = await fetchWithTimeout(`${getApiBaseUrl()}/api/auth/profile`, {
       method: 'PATCH',
       headers: await authHeaders(),
-      body: JSON.stringify({ fullName, address }),
+      body: JSON.stringify({ fullName, address, ...coords }),
     });
     if (!res.ok) throw new Error(`Save profile failed (${res.status})`);
     return res.json();
@@ -124,6 +126,8 @@ export const bookingsApi = {
       category: string;
       mode: 'urgent' | 'scheduled';
       location: string;
+      latitude?: number;
+      longitude?: number;
       slotDay: string;
       slotFrom: string;
       slotTo: string;

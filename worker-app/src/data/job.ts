@@ -1,3 +1,4 @@
+import type { Coordinates } from '@apna-mistri/job-map/coordinates';
 import { t } from '../i18n';
 
 /** Stages of a confirmed job, in order. Each one is a state of the job chat. */
@@ -36,6 +37,7 @@ export type ChatMessage = {
 };
 
 export type JobSession = {
+  workerLocation?: Coordinates;
   stage: JobStage;
   /** The worker asked to start and the customer has not answered yet. */
   startRequested: boolean;

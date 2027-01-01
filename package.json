@@ -4,6 +4,7 @@
   "main": "expo-router/entry",
   "dependencies": {
     "@apna-mistri/calls": "file:./shared/calls",
+    "@apna-mistri/job-map": "file:./shared/job-map",
     "@expo-google-fonts/inter-tight": "^0.4.2",
     "expo": "~58.1.3",
     "expo-constants": "~58.0.16",

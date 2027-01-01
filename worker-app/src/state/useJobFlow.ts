@@ -1,3 +1,4 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import { useEffect, useMemo, useRef } from 'react';
 import * as Location from 'expo-location';
 
@@ -37,7 +38,6 @@ export function useJobFlow(
   notify: (notification: NewNotification) => void,
   recordPayment: (payment: Payment) => void,
   onServerChange: () => void = () => {},
-  _getProfileCoords: () => { latitude: number; longitude: number } | null = () => null,
 ) {
   const demo = isDemoMode();
   const { records, read, patch, replaceAll } = useRecords<JobSession>(
@@ -46,37 +46,52 @@ export function useJobFlow(
   );
   const later = useTimers();
   const pending = useRef(new Set<string>());
-  // Continuous foreground GPS while departed: one subscription per job,
-  // Balanced accuracy, 20 m movement, sends throttled to every 10 s.
-  // Profile coordinates are never sent as live location.
-  const watches = useRef(new Map<string, { remove: () => void }>());
-  const lastSent = useRef(new Map<string, number>());
+  // One foreground watch per trip, including while the permission dialog is open.
+  const watches = useRef(new Map<string, { sub?: Location.LocationSubscription }>());
   useEffect(() => {
     if (demo) return;
-    const departed = Object.entries(records).filter(([, j]) => j.stage === 'departed').map(([id]) => id);
-    for (const [id, sub] of watches.current) {
-      if (!departed.includes(id)) { sub.remove(); watches.current.delete(id); }
+    const current = watches.current;
+    for (const [id, watch] of current) {
+      if (records[id]?.stage === 'departed') continue;
+      current.delete(id);
+      watch.sub?.remove();
     }
-    for (const id of departed) {
-      if (watches.current.has(id)) continue;
-      watches.current.set(id, { remove: () => {} });
+    for (const [id, job] of Object.entries(records)) {
+      if (job.stage !== 'departed' || current.has(id)) continue;
+      const watch: { sub?: Location.LocationSubscription } = {};
+      let lastSent = 0;
+      const active = () => current.get(id) === watch && read(id)?.stage === 'departed';
+      current.set(id, watch);
       void (async () => {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') { watches.current.delete(id); return; }
+        if (!active()) return;
+        if (status !== 'granted') {
+          current.delete(id);
+          return;
+        }
         const sub = await Location.watchPositionAsync(
           { accuracy: Location.Accuracy.Balanced, distanceInterval: 20, timeInterval: 10000 },
           (pos) => {
             const now = Date.now();
-            if (now - (lastSent.current.get(id) ?? 0) < 10000) return;
-            lastSent.current.set(id, now);
-            workerApi.event(id, 'location', { latitude: pos.coords.latitude, longitude: pos.coords.longitude }).catch(() => {});
+            const point = coordinates(pos.coords.latitude, pos.coords.longitude);
+            if (!point || !active() || now - lastSent < 10000) return;
+            lastSent = now;
+            patch(id, { workerLocation: point });
+            workerApi.event(id, 'location', point).catch(() => {});
           },
         );
-        if (watches.current.has(id)) watches.current.set(id, sub); else sub.remove();
-      })();
+        if (active()) watch.sub = sub;
+        else sub.remove();
+      })().catch(() => { if (active()) current.delete(id); });
     }
-  }, [records, demo]);
-  useEffect(() => () => { for (const sub of watches.current.values()) sub.remove(); watches.current.clear(); }, []);
+  }, [records, demo, patch, read]);
+  useEffect(() => {
+    const current = watches.current;
+    return () => {
+      for (const watch of current.values()) watch.sub?.remove();
+      current.clear();
+    };
+  }, []);
 
   const actions = useMemo(() => {
     const advance = async (

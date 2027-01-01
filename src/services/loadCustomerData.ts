@@ -1,3 +1,4 @@
+import { coordinates } from '@apna-mistri/job-map/coordinates';
 import type { ImageSourcePropType } from 'react-native';
 
 import type { Booking, BookingStatus, TimeHold } from '../data/bookings';
@@ -96,6 +97,7 @@ export function bookingFromRow(row: ServerBookingRow, localId: string, messages:
       type: row.mode === 'urgent' ? 'urgent' : 'scheduled',
       category: str(row.category, 'Plumber') as Category,
       location: str(row.location),
+      coords: row.has_pin ? coordinates(row.latitude, row.longitude) : undefined,
       urgentWindow: slot,
       date: new Date(),
       scheduledWindow: slot,
@@ -119,10 +121,7 @@ export function bookingFromRow(row: ServerBookingRow, localId: string, messages:
       stage: (str(row.job_stage, 'confirmed') as JobStage) || 'confirmed',
       startRequested: num(row.start_requested) === 1,
       rating: row.rating_stars ? num(row.rating_stars) : null,
-      workerLocation:
-        row.worker_latitude && row.worker_longitude
-          ? { latitude: num(row.worker_latitude), longitude: num(row.worker_longitude) }
-          : null,
+      workerLocation: coordinates(row.worker_latitude, row.worker_longitude) ?? null,
     },
   };
 }
