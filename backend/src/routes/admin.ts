@@ -592,11 +592,24 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
     const found = findConversation(String(req.params.id));
     if (!found) return err(res, 404, 'Conversation not found.');
     const { audience, t, row } = found;
-    const messages = (db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? ORDER BY id ASC`).all(row.id) as any[])
-      .map((m) => ({ id: m.id, conversationId: row.id, senderType: m.sender, senderId: m.sender === 'admin' ? 'admin' : row[t.participant],
+    const after = req.query.after;
+    if (after !== undefined && (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)))) {
+      return err(res, 400, 'Invalid message cursor.');
+    }
+    // Bound photo-heavy catch-up reads. A normal open still returns the full thread.
+    const batch = 8;
+    const rows = after === undefined
+      ? db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? ORDER BY id ASC`).all(row.id)
+      : db.prepare(`SELECT * FROM ${t.m} WHERE query_id = ? AND id > ? ORDER BY id ASC LIMIT ?`).all(row.id, Number(after), batch + 1);
+    const more = after !== undefined && rows.length > batch;
+    if (more) rows.pop();
+    const messages = rows.map((m: any) => ({ id: m.id, conversationId: row.id, senderType: m.sender, senderId: m.sender === 'admin' ? 'admin' : row[t.participant],
         senderName: m.sender === 'admin' ? 'Admin' : row.participant_name, body: m.text,
         photoUrl: m.photo_url && isValidPhoto(m.photo_url) ? m.photo_url : undefined,
         readAt: m.read_at, createdAt: m.created_at }));
+    if (after !== undefined) {
+      return res.json({ data: { id: row.id, audience, status: row.workflow_status || 'open', messages, more } });
+    }
     let booking: any = null;
     if (row.booking_id) booking = db.prepare('SELECT status, location FROM bookings WHERE id = ?').get(row.booking_id);
     res.json({ data: { ...convSummary(audience, row), bookingStatus: booking ? adminBookingStatus({ ...booking, job_stage: booking.job_stage }) : undefined,
@@ -605,7 +618,11 @@ export function createAdminRouter(db: DatabaseSync, hub: WsHub): Router {
   router.post('/support/conversations/:id/read', write, (req, res) => {
     const found = findConversation(String(req.params.id));
     if (!found) return err(res, 404, 'Conversation not found.');
-    db.prepare(`UPDATE ${found.t.m} SET read_at = ? WHERE query_id = ? AND sender != 'admin' AND read_at IS NULL`).run(now(), found.row.id);
+    // A reply may arrive between rendering a batch and acknowledging it.
+    const through = req.body?.through === undefined ? Number.MAX_SAFE_INTEGER : req.body.through;
+    if (!Number.isSafeInteger(through) || through < 0) return err(res, 400, 'Invalid read cursor.');
+    db.prepare(`UPDATE ${found.t.m} SET read_at = ? WHERE query_id = ? AND id <= ? AND sender != 'admin' AND read_at IS NULL`)
+      .run(now(), found.row.id, through);
     res.json({ data: { ok: true } });
   });
   function deliverSupport(audience: string, row: any, msgRow: any, wasPending: boolean) {
